@@ -67,7 +67,7 @@ Prints each variable as `set`/`MISSING`, whether the account is a valid endpoint
 python3 "$SKILL_DIR/scripts/snowflake_env_check.py" --live
 ```
 
-Requires `python3`, `cryptography` and `requests` (no Snowflake client needed). It signs a key-pair JWT in memory and sends one constant statement (`SELECT 1` plus `CURRENT_VERSION()` and role/warehouse/user comparisons against the env) to the Snowflake SQL REST API v2 using the **declared** role and warehouse. It is a compatibility fallback, not the client the apps use and not a general SQL runner.
+Requires `python3`, `cryptography` and `requests` (no Snowflake client needed). It signs a key-pair JWT in memory and sends one constant statement (`SELECT 1` plus `CURRENT_VERSION()` and role/warehouse/user comparisons against the env) to the Snowflake SQL REST API v2 using the **declared** role and warehouse. It is a compatibility fallback, not the client the apps use. To run real queries with the same env vars, use the companion CLI below.
 
 Properties: HTTPS to `<account>.snowflakecomputing.com` only (account string is validated), certificate verification on, redirects refused, 10 s connect / 40 s read timeout plus a 30 s statement timeout, at most one retry for network errors/429/5xx and none for auth failures, output limited to fixed text, a validated version string and numeric codes.
 
@@ -82,6 +82,19 @@ python3 "$SKILL_DIR/scripts/snowflake_env_check.py" --check-database
 Implies `--live` and adds one more comparison: the same single statement runs with `SNOWFLAKE_DEV_DATABASE` as the session database and checks `CURRENT_DATABASE()`. PASS then also means the declared role can use that database. The name must be a plain identifier (letters, digits, `_`, `$`) and is sent as a request field, never spliced into SQL. It still proves nothing about schemas or tables.
 
 **What PASS proves:** the account resolves, the key is registered to the user, and the declared role/warehouse can start a session. **It does not prove** access to any database, schema or table, user OAuth consent, or that the instance's apps pick up the same values. Missing-object or privilege errors on real queries are not connection failures; check grants separately.
+
+## Companion CLI: flux-snowflake-tool
+
+[mazzdevs/flux-snowflake-tool](https://github.com/mazzdevs/flux-snowflake-tool) is the query CLI built on the same env vars, key handling and JWT rules as this skill. Use it once the env check passes:
+
+```bash
+git clone https://github.com/mazzdevs/flux-snowflake-tool.git
+ln -sf "$(pwd)/flux-snowflake-tool/bin/snow" ~/.local/bin/snow
+snow test                       # same live smoke as snowflake_env_check.py --live
+snow sql "SELECT ..." --json --coerce   # real read-only queries
+```
+
+It is read-only (SELECT/WITH/SHOW/DESCRIBE/EXPLAIN only, refused locally before submission), fetches multi-partition results automatically, and never prints env values. Treat `snow sql` results like any Snowflake query output: object names and data may be customer-sensitive.
 
 ## Mapping into the leaflogix apps
 
