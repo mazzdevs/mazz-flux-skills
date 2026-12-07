@@ -1,6 +1,6 @@
 ---
 name: flux-snowflake-env
-description: Verify and troubleshoot a headless Snowflake key-pair connection built from the SNOWFLAKE_* environment variables that Flux/VAPE instances inject (SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, SNOWFLAKE_ROLE, SNOWFLAKE_WAREHOUSE, SNOWFLAKE_PRIVATE_KEY_PEM or SNOWFLAKE_PRIVATE_KEY_B64_DER). Use when a Flux/VAPE instance needs to confirm its Snowflake env vars, key format or role/warehouse wiring, or when app queries come back empty after auth works. Not for browser SSO or the Guardian OAuth Snowflake MCP tool.
+description: Verify, troubleshoot and query a headless Snowflake key-pair connection built from the SNOWFLAKE_* environment variables that Flux/VAPE instances inject (SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, SNOWFLAKE_ROLE, SNOWFLAKE_WAREHOUSE, SNOWFLAKE_PRIVATE_KEY_PEM or SNOWFLAKE_PRIVATE_KEY_B64_DER). Use when a Flux/VAPE instance needs to confirm its Snowflake env vars, key format or role/warehouse wiring, run a read-only Snowflake query, or list databases, schemas, tables or columns with flux-snowflake-tool (check, query, list), or when app queries come back empty after auth works. Not for browser SSO or the Guardian OAuth Snowflake MCP tool.
 ---
 
 # Flux/VAPE Snowflake env-var connection
@@ -10,6 +10,7 @@ Headless key-pair (JWT) auth from environment variables. This is **not** `extern
 ## When to use
 
 - Confirm that an instance's `SNOWFLAKE_*` variables are present, well-formed and accepted by Snowflake.
+- Run a read-only query, or list databases, schemas, tables or columns, with the companion CLI `flux-snowflake-tool` (see below).
 - Diagnose "not granted" / "JWT invalid" errors or empty app results when auth seems fine.
 
 ## Variables (names only; never print values)
@@ -95,7 +96,9 @@ Implies `--live` and adds one more comparison: the same single statement is sent
 
 ### Install a pinned release
 
-Download a tagged release and verify it against the checksum pinned here before running it. Run this in the same shell as the commands below, because each tool call may start a fresh shell. It fails closed: `FST` stays unset on any problem, and it refuses to run until a checksum is pinned for your platform.
+Download a tagged release and verify it against the checksum pinned here before running anything from it. Run this in the same shell as the commands below, because each tool call may start a fresh shell. It fails closed: `FST` stays unset on any problem, and it refuses to run until a checksum is pinned for your platform.
+
+Trust comes only from the pinned archive checksum. The cache keeps the verified archive, and every run re-checks it and extracts a fresh binary from it, so a binary or archive that was swapped in the cache is never executed. A failed download or extraction leaves an existing valid install alone.
 
 ```bash
 flux_snowflake_tool_setup() {
@@ -108,23 +111,37 @@ flux_snowflake_tool_setup() {
     *) echo "unsupported platform: $(uname -s)-$(uname -m)" >&2; return 1 ;;
   esac
   [[ $sum =~ ^[0-9a-f]{64}$ ]] || { echo "no pinned checksum for $platform: do not install" >&2; return 1; }
-  local dir="$HOME/.cache/flux-snowflake-tool/$version-$platform"
+  local base="$HOME/.cache/flux-snowflake-tool"
+  local dir="$base/$version-$platform"
   local name="flux-snowflake-tool-$version-$platform.tar.gz"
-  if [ ! -x "$dir/flux-snowflake-tool" ]; then
-    local tmp
-    tmp=$(mktemp -d) || return 1
-    curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/$name" \
+  local stage
+  mkdir -p "$dir" && stage=$(mktemp -d "$base/.stage.XXXXXX") || { echo "cannot create a private staging directory under $base" >&2; return 1; }
+  _fst_sha() { (sha256sum "$1" 2>/dev/null || shasum -a 256 "$1" 2>/dev/null) | cut -d' ' -f1; }
+  if [ "$(_fst_sha "$dir/$name")" != "$sum" ]; then
+    curl --proto '=https' --tlsv1.2 -fsSL --connect-timeout 10 --max-time 120 -o "$stage/$name" \
       "https://github.com/mazzdevs/flux-snowflake-tool/releases/download/$version/$name" &&
-      [ "$( (sha256sum "$tmp/$name" 2>/dev/null || shasum -a 256 "$tmp/$name") | cut -d' ' -f1)" = "$sum" ] &&
-      mkdir -p "$dir" && tar -xzf "$tmp/$name" -C "$dir" || {
-      rm -rf "$tmp" "$dir"
-      echo "download, checksum or extract failed" >&2
+      [ "$(_fst_sha "$stage/$name")" = "$sum" ] &&
+      mv -f "$stage/$name" "$dir/$name" || {
+      rm -rf "$stage"
+      unset -f _fst_sha
+      echo "download or checksum failed; nothing was installed or run" >&2
       return 1
     }
-    rm -rf "$tmp"
   fi
-  [ "$("$dir/flux-snowflake-tool" --version 2>/dev/null)" = "flux-snowflake-tool ${version#v}" ] || {
-    echo "installed binary is missing or reports the wrong version: $dir" >&2
+  [ "$(tar -tzf "$dir/$name" 2>/dev/null)" = "flux-snowflake-tool" ] &&
+    tar -xzf "$dir/$name" -C "$stage" flux-snowflake-tool &&
+    chmod 0755 "$stage/flux-snowflake-tool" &&
+    mv -f "$stage/flux-snowflake-tool" "$dir/flux-snowflake-tool" || {
+    rm -rf "$stage"
+    unset -f _fst_sha
+    echo "verified archive did not unpack to exactly one flux-snowflake-tool binary" >&2
+    return 1
+  }
+  rm -rf "$stage"
+  unset -f _fst_sha
+  local reported
+  reported=$("$dir/flux-snowflake-tool" --version 2>/dev/null) && [ "$reported" = "flux-snowflake-tool ${version#v}" ] || {
+    echo "the verified binary did not report version ${version#v}" >&2
     return 1
   }
   FST="$dir/flux-snowflake-tool"
@@ -133,9 +150,11 @@ flux_snowflake_tool_setup
 ```
 
 - Do not use a floating "latest" download. To adopt a newer release, review it and change `version` and the checksums here.
-- Needs `curl`, `tar` and HTTPS access to github.com.
+- Needs `curl`, `tar` and HTTPS access to github.com. Downloads stop after 10 s without a connection or 120 s in total, and staging lives under `$HOME/.cache`, not a shared temp directory.
 
 ### Use
+
+Run only the operation the user asked for; the commands below are alternatives, not a sequence.
 
 ```bash
 "${FST:?Run flux_snowflake_tool_setup successfully in this shell first}" check                    # offline: every variable, each problem with a fix, no network
@@ -144,7 +163,7 @@ flux_snowflake_tool_setup
 "${FST:?Run flux_snowflake_tool_setup successfully in this shell first}" list tables --database MYDB --schema MYSCHEMA
 ```
 
-Exit codes: `0` ok, `2` configuration, usage or refused statement, `3` Snowflake or network failure. Errors name the variable and give a fix, and never print a value.
+Exit codes: `0` ok, `2` configuration, usage or refused statement, `3` Snowflake or network failure. `check` diagnostics name the variable and give a fix and never print a variable value. `query` and `list` print query results, and show a sanitized, truncated server message when a statement fails, so their output can contain object names and data.
 
 ### Limits and safety
 
@@ -188,3 +207,9 @@ python3 -m unittest discover -s "${SKILL_DIR:?Run the helper setup successfully 
 ```
 
 Offline: key-variable agreement, `--check-database` request shape and identifier validation, message hints, PEM, base64 DER, damaged PEM, malformed/missing/encrypted/PKCS1/non-RSA keys, a response-row validation matrix (false comparisons, wrong `SELECT 1`, NULL, malformed or unexpected fields), exit codes, account normalization and unsafe-account rejection, JWT claims and signature, request hardening, error sanitization and masking.
+
+Offline regressions for the `flux_snowflake_tool_setup` function above (placeholder refusal, tampered cached binary or archive, tampered download, extra archive members, non-zero or wrong `--version`, curl timeouts; no network or credentials):
+
+```bash
+bash "${SKILL_DIR:?Run the helper setup successfully in this shell first}/tests/test_tool_setup.sh"
+```
