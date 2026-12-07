@@ -26,16 +26,30 @@ Headless key-pair (JWT) auth from environment variables. This is **not** `extern
 
 If both key variables are set, the DER variable is used first. They can hold different keys, and only a key registered on the Snowflake user will authenticate.
 
-## Locate the skill directory
+## Get the pinned helper (works when only this SKILL.md is installed)
 
-Commands below use `SKILL_DIR`, the directory that contains this `SKILL.md`. They do not depend on the current working directory.
+The helper script and tests live in a public repository, not in the Library. Fetch them into a dedicated checkout pinned to a reviewed commit. Run this in the same shell as the commands below, because each tool call may start a fresh shell:
 
 ```bash
-# Installed from the Flux Library:
-SKILL_DIR="$HOME/.flux/library/skills/flux-snowflake-env"
-# Or a checkout of mazzdevs/mazz-flux-skills (adjust the clone path):
-# SKILL_DIR="/path/to/mazz-flux-skills/skills/flux-snowflake-env"
+unset SKILL_DIR
+PIN=1b5448e92e6f4d8a00ba749a7b30b2db3f4830c6
+HELPER_DIR="$HOME/.cache/flux-snowflake-env/$PIN"
+if [ ! -d "$HELPER_DIR/.git" ]; then
+  git clone --quiet https://github.com/mazzdevs/mazz-flux-skills.git "$HELPER_DIR" &&
+    git -C "$HELPER_DIR" -c advice.detachedHead=false checkout --quiet "$PIN"
+fi
+if [ "$(git -C "$HELPER_DIR" rev-parse HEAD 2>/dev/null)" = "$PIN" ] &&
+   [ -z "$(git -C "$HELPER_DIR" status --porcelain 2>/dev/null)" ]; then
+  SKILL_DIR="$HELPER_DIR/skills/flux-snowflake-env"
+else
+  echo "helper checkout missing, on the wrong commit or modified: stop and inspect $HELPER_DIR"
+fi
 ```
+
+- The checkout is dedicated to this skill. Never point it at your own working copy, and never reset, switch or clean an existing directory to make the check pass.
+- Do not use a floating `main`. To adopt newer helper code, review and test it, then change `PIN`.
+- Needs `git` and HTTPS access to github.com.
+- If `SKILL_DIR` stays unset, the commands below fail harmlessly; fix the checkout first.
 
 ## Safe presence and format check (offline)
 
