@@ -26,10 +26,21 @@ Headless key-pair (JWT) auth from environment variables. This is **not** `extern
 
 If both key variables are set, the DER variable is used first. They can hold different keys, and only a key registered on the Snowflake user will authenticate.
 
+## Locate the skill directory
+
+Commands below use `SKILL_DIR`, the directory that contains this `SKILL.md`. They do not depend on the current working directory.
+
+```bash
+# Installed from the Flux Library:
+SKILL_DIR="$HOME/.flux/library/skills/flux-snowflake-env"
+# Or a checkout of mazzdevs/mazz-flux-skills (adjust the clone path):
+# SKILL_DIR="/path/to/mazz-flux-skills/skills/flux-snowflake-env"
+```
+
 ## Safe presence and format check (offline)
 
 ```bash
-python3 skills/flux-snowflake-env/scripts/snowflake_env_check.py
+python3 "$SKILL_DIR/scripts/snowflake_env_check.py"
 ```
 
 Prints each variable as `set`/`MISSING`, whether the account is a valid endpoint form, and whether the key parses (RSA size and which variable). It never prints values. Exit codes: 0 = OK, 2 = configuration/format problem, 3 = live check failed.
@@ -39,7 +50,7 @@ Prints each variable as `set`/`MISSING`, whether the account is a valid endpoint
 ## Live connectivity smoke test
 
 ```bash
-python3 skills/flux-snowflake-env/scripts/snowflake_env_check.py --live
+python3 "$SKILL_DIR/scripts/snowflake_env_check.py" --live
 ```
 
 Requires `python3`, `cryptography` and `requests` (no Snowflake client needed). It signs a key-pair JWT in memory and sends one constant statement (`SELECT 1` plus `CURRENT_VERSION()` and role/warehouse/user comparisons against the env) to the Snowflake SQL REST API v2 using the **declared** role and warehouse. It is a compatibility fallback, not the client the apps use and not a general SQL runner.
@@ -78,7 +89,7 @@ Auth success says nothing about row filters. App queries filter on a storage nam
 ## Tests
 
 ```bash
-python3 -m unittest discover -s skills/flux-snowflake-env/tests -v
+python3 -m unittest discover -s "$SKILL_DIR/tests" -v
 ```
 
 Offline: PEM, base64 DER, damaged PEM, malformed/missing/encrypted/PKCS1/non-RSA keys, a response-row validation matrix (false comparisons, wrong `SELECT 1`, NULL, malformed or unexpected fields), exit codes, account normalization and unsafe-account rejection, JWT claims and signature, request hardening, error sanitization and masking.
