@@ -208,8 +208,4 @@ python3 -m unittest discover -s "${SKILL_DIR:?Run the helper setup successfully 
 
 Offline: key-variable agreement, `--check-database` request shape and identifier validation, message hints, PEM, base64 DER, damaged PEM, malformed/missing/encrypted/PKCS1/non-RSA keys, a response-row validation matrix (false comparisons, wrong `SELECT 1`, NULL, malformed or unexpected fields), exit codes, account normalization and unsafe-account rejection, JWT claims and signature, request hardening, error sanitization and masking.
 
-Offline regressions for the `flux_snowflake_tool_setup` function above (placeholder refusal, tampered cached binary or archive, tampered download, extra archive members, non-zero or wrong `--version`, curl timeouts; no network or credentials):
-
-```bash
-bash "${SKILL_DIR:?Run the helper setup successfully in this shell first}/tests/test_tool_setup.sh"
-```
+The installer harness `tests/test_tool_setup.sh` is not part of the pinned helper checkout above, so `SKILL_DIR` does not contain it. It lives only in the repository at skills/flux-snowflake-env/tests/; run it from a reviewed checkout of `mazzdevs/mazz-flux-skills`, never by fetching a floating `main`. It checks the `flux_snowflake_tool_setup` function above offline (no network or credentials): placeholder and wrong-pin refusal, tampered cached binary or archive, tampered download, extra archive members, non-zero or wrong `--version`, curl timeouts and the `shasum` fallback. It takes an optional path to a SKILL.md and replaces every checksum pin with its own fixtures, so it works with placeholders or real pins. It has only been run on Linux.

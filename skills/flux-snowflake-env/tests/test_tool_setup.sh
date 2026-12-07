@@ -1,7 +1,10 @@
 #!/usr/bin/env bash
 # Offline regressions for flux_snowflake_tool_setup in SKILL.md. No network, no credentials.
+# Usage: test_tool_setup.sh [path/to/SKILL.md]   (defaults to the SKILL.md next to this tests/ directory)
+# Fixtures override every `sum=` pin in the function, so the checks hold whether the file still has
+# RELEASE_SHA256_* placeholders or real 64-hex pins. Linux only so far; not yet run on macOS.
 set -u
-skill="$(cd "$(dirname "$0")/.." && pwd)/SKILL.md"
+skill="${1:-$(cd "$(dirname "$0")/.." && pwd)/SKILL.md}"
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 fails=0
@@ -25,15 +28,18 @@ mkbin() { # mkbin <dir> <version-output> <exit-code>
   chmod 0755 "$1/flux-snowflake-tool"
 }
 mkarchive() { # mkarchive <out.tgz> <version-output> <exit-code>
-  local d; d=$(mktemp -d -p "$work")
+  local d; d=$(newdir)
   mkbin "$d" "$2" "$3"
   tar -C "$d" -czf "$1" flux-snowflake-tool
 }
-sha() { sha256sum "$1" 2>/dev/null | cut -d' ' -f1 || shasum -a 256 "$1" | cut -d' ' -f1; }
+sha() { { sha256sum "$1" 2>/dev/null || shasum -a 256 "$1"; } | cut -d' ' -f1; }
+dirs=0
+newdir() { dirs=$((dirs + 1)); mkdir -p "$work/d$dirs"; echo "$work/d$dirs"; }
+pin() { printf '%s' "$fn" | sed -E "s/sum=[A-Za-z0-9_]+ ;;/sum=$1 ;;/"; }
 
 good="$work/good.tgz"; mkarchive "$good" "flux-snowflake-tool 0.1.0" 0
 goodsum=$(sha "$good")
-pinned=$(printf '%s' "$fn" | sed -E "s/RELEASE_SHA256_[A-Z0-9_]+/$goodsum/")
+pinned=$(pin "$goodsum")
 
 # run <home> <curl-body> : runs the function in a fresh shell with a stubbed curl; prints rc, FST state and curl call count
 run() {
@@ -52,8 +58,22 @@ dir() { echo "$1/.cache/flux-snowflake-tool/$version-$platform"; }
 
 # 1 placeholders refuse
 rm -f "$marker"; h="$work/h1"
-out=$(run "$h" 'return 1' "$fn")
+out=$(run "$h" 'return 1' "$(pin RELEASE_SHA256_PLACEHOLDER)")
 [[ $out == *"rc=1 fst= calls=0"* && ! -e $marker ]] && check "placeholder checksum refuses before any download" ok || check "placeholder checksum refuses before any download: $out" bad
+
+# 1b a well-formed pin that does not match the download is rejected and nothing runs
+rm -f "$marker"; h="$work/h1b"
+out=$(run "$h" "$serve_good" "$(pin aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)")
+[[ $out == *"rc=1 fst= calls=1"* && ! -e $marker ]] && check "wrong 64-hex pin rejects a verified-looking download" ok || check "wrong 64-hex pin: $out" bad
+
+# 1c shasum fallback when sha256sum is missing (skipped where shasum is absent)
+if command -v shasum >/dev/null; then
+  rm -f "$marker"; h="$work/h1c"
+  out=$(run "$h" "$serve_good" "sha256sum() { return 127; }; $pinned")
+  [[ $out == *"rc=0 fst=set calls=1"* ]] && check "installer works through the shasum fallback" ok || check "shasum fallback: $out" bad
+else
+  echo "skip installer shasum fallback (shasum not installed)"
+fi
 
 # 2 good install, bounded curl, https only, staging under HOME
 rm -f "$marker"; h="$work/h2"
@@ -93,22 +113,22 @@ out=$(run "$h" 'while [ "$1" != -o ]; do shift; done; cp '"$good"' "$2"; echo x 
 [ -z "$(ls -A "$h/.cache/flux-snowflake-tool" | grep '^\.stage')" ] && check "staging cleaned after failure" ok || check "staging cleaned after failure" bad
 
 # 8 archive with extra members is refused
-extra="$work/extra.tgz"; d=$(mktemp -d -p "$work"); mkbin "$d" "flux-snowflake-tool 0.1.0" 0; echo x > "$d/extra"; tar -C "$d" -czf "$extra" flux-snowflake-tool extra
-extrasum=$(sha "$extra"); fn8=$(printf '%s' "$fn" | sed -E "s/RELEASE_SHA256_[A-Z0-9_]+/$extrasum/")
+extra="$work/extra.tgz"; d=$(newdir); mkbin "$d" "flux-snowflake-tool 0.1.0" 0; echo x > "$d/extra"; tar -C "$d" -czf "$extra" flux-snowflake-tool extra
+extrasum=$(sha "$extra"); fn8=$(pin "$extrasum")
 rm -f "$marker"; h="$work/h8"
 out=$(run "$h" 'while [ "$1" != -o ]; do shift; done; cp '"$extra"' "$2"' "$fn8")
 [[ $out == *"rc=1 fst= "* && ! -e $marker ]] && check "archive with extra members refused" ok || check "archive with extra members: $out" bad
 
 # 9 non-zero --version exit with the right text is a failure
 bad="$work/badexit.tgz"; mkarchive "$bad" "flux-snowflake-tool 0.1.0" 1
-badsum=$(sha "$bad"); fn9=$(printf '%s' "$fn" | sed -E "s/RELEASE_SHA256_[A-Z0-9_]+/$badsum/")
+badsum=$(sha "$bad"); fn9=$(pin "$badsum")
 h="$work/h9"
 out=$(run "$h" 'while [ "$1" != -o ]; do shift; done; cp '"$bad"' "$2"' "$fn9")
 [[ $out == *"rc=1 fst= "* ]] && check "non-zero --version exit fails setup" ok || check "non-zero --version exit: $out" bad
 
 # 10 wrong reported version fails
 wrong="$work/wrong.tgz"; mkarchive "$wrong" "flux-snowflake-tool 9.9.9" 0
-wsum=$(sha "$wrong"); fn10=$(printf '%s' "$fn" | sed -E "s/RELEASE_SHA256_[A-Z0-9_]+/$wsum/")
+wsum=$(sha "$wrong"); fn10=$(pin "$wsum")
 h="$work/h10"
 out=$(run "$h" 'while [ "$1" != -o ]; do shift; done; cp '"$wrong"' "$2"' "$fn10")
 [[ $out == *"rc=1 fst= "* ]] && check "wrong reported version fails setup" ok || check "wrong version: $out" bad
