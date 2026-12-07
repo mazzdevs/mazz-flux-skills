@@ -31,30 +31,34 @@ If both key variables are set, the DER variable is used first. They can hold dif
 The helper script and tests live in a public repository, not in the Library. Fetch them into a dedicated checkout pinned to a reviewed commit. Run this in the same shell as the commands below, because each tool call may start a fresh shell:
 
 ```bash
-unset SKILL_DIR
-PIN=5928c3ae55612ce7c1e578592110a468c88a9eb5
-HELPER_DIR="$HOME/.cache/flux-snowflake-env/$PIN"
-if [ ! -d "$HELPER_DIR/.git" ]; then
-  git clone --quiet https://github.com/mazzdevs/mazz-flux-skills.git "$HELPER_DIR" &&
-    git -C "$HELPER_DIR" -c advice.detachedHead=false checkout --quiet "$PIN"
-fi
-if [ "$(git -C "$HELPER_DIR" rev-parse HEAD 2>/dev/null)" = "$PIN" ] &&
-   [ -z "$(git -C "$HELPER_DIR" status --porcelain 2>/dev/null)" ]; then
-  SKILL_DIR="$HELPER_DIR/skills/flux-snowflake-env"
-else
-  echo "helper checkout missing, on the wrong commit or modified: stop and inspect $HELPER_DIR"
-fi
+flux_snowflake_setup() {
+  unset SKILL_DIR
+  local pin=5928c3ae55612ce7c1e578592110a468c88a9eb5
+  local dir="$HOME/.cache/flux-snowflake-env/$pin"
+  if [ ! -d "$dir/.git" ]; then
+    git clone --quiet https://github.com/mazzdevs/mazz-flux-skills.git "$dir" &&
+      git -C "$dir" -c advice.detachedHead=false checkout --quiet "$pin" || true
+  fi
+  if [ "$(git -C "$dir" rev-parse HEAD 2>/dev/null)" = "$pin" ] &&
+     [ -z "$(git -C "$dir" status --porcelain 2>/dev/null)" ]; then
+    SKILL_DIR="$dir/skills/flux-snowflake-env"
+  else
+    echo "helper checkout missing, on the wrong commit or modified: stop and inspect $dir" >&2
+    return 1
+  fi
+}
+flux_snowflake_setup
 ```
 
 - The checkout is dedicated to this skill. Never point it at your own working copy, and never reset, switch or clean an existing directory to make the check pass.
-- Do not use a floating `main`. To adopt newer helper code, review and test it, then change `PIN`.
+- Do not use a floating `main`. To adopt newer helper code, review and test it, then change the `pin` in the function.
 - Needs `git` and HTTPS access to github.com.
-- If `SKILL_DIR` stays unset, the commands below fail harmlessly; fix the checkout first.
+- On failure the function returns non-zero and leaves `SKILL_DIR` unset. Every command below refuses to run while `SKILL_DIR` is unset or empty, so stop and fix the checkout; do not set `SKILL_DIR` by hand.
 
 ## Safe presence and format check (offline)
 
 ```bash
-python3 "$SKILL_DIR/scripts/snowflake_env_check.py"
+python3 "${SKILL_DIR:?Run the helper setup successfully in this shell first}/scripts/snowflake_env_check.py"
 ```
 
 Prints each variable as `set`/`MISSING`, whether the account is a valid endpoint form, and whether the key parses (RSA size and which variable). If both key variables are set, it also compares their public-key fingerprints and warns when they are **different keypairs** (the base64 DER variable is the one used; check which one is registered for the Snowflake user). It never prints values. Exit codes: 0 = OK, 2 = configuration/format problem, 3 = live check failed.
@@ -64,7 +68,7 @@ Prints each variable as `set`/`MISSING`, whether the account is a valid endpoint
 ## Live connectivity smoke test
 
 ```bash
-python3 "$SKILL_DIR/scripts/snowflake_env_check.py" --live
+python3 "${SKILL_DIR:?Run the helper setup successfully in this shell first}/scripts/snowflake_env_check.py" --live
 ```
 
 Requires `python3`, `cryptography` and `requests` (no Snowflake client needed). It signs a key-pair JWT in memory and sends one constant statement (`SELECT 1` plus `CURRENT_VERSION()` and role/warehouse/user comparisons against the env) to the Snowflake SQL REST API v2 using the **declared** role and warehouse. It is a compatibility fallback, not the client the apps use. To run real queries with the same env vars, use the companion CLI below.
@@ -76,12 +80,12 @@ PASS is printed only when the response is exactly one row with `1`, a well-forme
 ### Optional database access check
 
 ```bash
-python3 "$SKILL_DIR/scripts/snowflake_env_check.py" --check-database
+python3 "${SKILL_DIR:?Run the helper setup successfully in this shell first}/scripts/snowflake_env_check.py" --check-database
 ```
 
-Implies `--live` and adds one more comparison: the same single statement runs with `SNOWFLAKE_DEV_DATABASE` as the session database and checks `CURRENT_DATABASE()`. PASS then also means the declared role can use that database. The name must be a plain identifier (letters, digits, `_`, `$`) and is sent as a request field, never spliced into SQL. It still proves nothing about schemas or tables.
+Implies `--live` and adds one more comparison: the same single statement is sent with `SNOWFLAKE_DEV_DATABASE` as the request's database context and checks that `CURRENT_DATABASE()` matches it. The name must be a plain identifier (letters, digits, `_`, `$`) and is sent as a request field, never spliced into SQL. The SQL API treats that field as case-sensitive context, so use the name exactly as Snowflake stores it. This checks the session context only; it is not a grant audit. The PASS line wording "usable by the role" is shorthand for that.
 
-**What PASS proves:** the account resolves, the key is registered to the user, and the declared role/warehouse can start a session. **It does not prove** access to any database, schema or table, user OAuth consent, or that the instance's apps pick up the same values. Missing-object or privilege errors on real queries are not connection failures; check grants separately.
+**What PASS proves.** Default `--live`: the account resolves, the key is registered to the user, and the declared role/warehouse can start a session. It checks no database, schema or table. With `--check-database`: additionally, Snowflake accepted the requested database as the session context and `CURRENT_DATABASE()` matches `SNOWFLAKE_DEV_DATABASE`. Neither mode shows which privileges the role holds, whether any schema, table or data is readable, user OAuth consent, or that the instance's apps pick up the same values. Missing-object or privilege errors on real queries are not connection failures; check grants separately.
 
 ## Companion CLI: flux-snowflake-tool
 
@@ -166,7 +170,7 @@ Auth success says nothing about row filters. App queries filter on a storage nam
 | `http=401 snowflake_code=390144` | JWT rejected: key not registered for the user, wrong account/user, or clock skew | Check the key's public half is assigned to this user and the account is correct. Do not retry in a loop. |
 | `session does not match env for: ...` or a not-granted error | Session role/warehouse/user differs from the declared env, or the credential cannot use the declared role | Ask the Snowflake admin; do not probe other roles with the instance credential. |
 | `hint: the configured role is not granted...` / `role does not exist...` | Server message said the role is missing or not granted to this user | Ask the Snowflake admin to grant it; do not try other roles. |
-| `hint: ... warehouse does not exist...` / `... database ... no USAGE` | Warehouse or database is missing, or the role lacks USAGE | Check the declared name and grants with the Snowflake admin. |
+| `hint: ... warehouse does not exist...` / `... database ... no USAGE` | The server rejected the warehouse or database context: missing, or the role cannot use it | Check the declared name and grants with the Snowflake admin. |
 | `network ...` / timeouts | Egress or DNS | Check network/WARP access. |
 
 ## Secret handling
@@ -178,7 +182,7 @@ Auth success says nothing about row filters. App queries filter on a storage nam
 ## Tests
 
 ```bash
-python3 -m unittest discover -s "$SKILL_DIR/tests" -v
+python3 -m unittest discover -s "${SKILL_DIR:?Run the helper setup successfully in this shell first}/tests" -v
 ```
 
 Offline: key-variable agreement, `--check-database` request shape and identifier validation, message hints, PEM, base64 DER, damaged PEM, malformed/missing/encrypted/PKCS1/non-RSA keys, a response-row validation matrix (false comparisons, wrong `SELECT 1`, NULL, malformed or unexpected fields), exit codes, account normalization and unsafe-account rejection, JWT claims and signature, request hardening, error sanitization and masking.
