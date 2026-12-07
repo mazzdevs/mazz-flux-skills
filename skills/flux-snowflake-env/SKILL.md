@@ -35,17 +35,19 @@ flux_snowflake_setup() {
   unset SKILL_DIR
   local pin=5928c3ae55612ce7c1e578592110a468c88a9eb5
   local dir="$HOME/.cache/flux-snowflake-env/$pin"
+  local head status
   if [ ! -d "$dir/.git" ]; then
     git clone --quiet https://github.com/mazzdevs/mazz-flux-skills.git "$dir" &&
       git -C "$dir" -c advice.detachedHead=false checkout --quiet "$pin" || true
   fi
-  if [ "$(git -C "$dir" rev-parse HEAD 2>/dev/null)" = "$pin" ] &&
-     [ -z "$(git -C "$dir" status --porcelain 2>/dev/null)" ]; then
-    SKILL_DIR="$dir/skills/flux-snowflake-env"
-  else
-    echo "helper checkout missing, on the wrong commit or modified: stop and inspect $dir" >&2
+  # A failed git command must fail setup; an empty status from an error is not "clean".
+  head=$(git -C "$dir" rev-parse HEAD 2>/dev/null) &&
+    status=$(git -C "$dir" status --porcelain 2>/dev/null) &&
+    [ "$head" = "$pin" ] && [ -z "$status" ] || {
+    echo "helper checkout missing, unreadable, on the wrong commit or modified: stop and inspect $dir" >&2
     return 1
-  fi
+  }
+  SKILL_DIR="$dir/skills/flux-snowflake-env"
 }
 flux_snowflake_setup
 ```
