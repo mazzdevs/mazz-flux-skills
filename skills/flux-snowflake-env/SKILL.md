@@ -85,16 +85,68 @@ Implies `--live` and adds one more comparison: the same single statement runs wi
 
 ## Companion CLI: flux-snowflake-tool
 
-[mazzdevs/flux-snowflake-tool](https://github.com/mazzdevs/flux-snowflake-tool) is the query CLI built on the same env vars, key handling and JWT rules as this skill. Use it once the env check passes:
+[mazzdevs/flux-snowflake-tool](https://github.com/mazzdevs/flux-snowflake-tool) is a static Rust CLI built on the same env vars, key rules and JWT scheme as this skill. It validates the variables with specific errors, runs the live check, runs read-only queries and lists what the role can see. It needs no Python, Snowflake client or build step. Use it once the env check passes.
+
+### Install a pinned release
+
+Download a tagged release and verify it against the checksum pinned here before running it. Run this in the same shell as the commands below, because each tool call may start a fresh shell. It fails closed: `FST` stays unset on any problem, and it refuses to run until a checksum is pinned for your platform.
 
 ```bash
-git clone https://github.com/mazzdevs/flux-snowflake-tool.git
-ln -sf "$(pwd)/flux-snowflake-tool/bin/snow" ~/.local/bin/snow
-snow test                       # same live smoke as snowflake_env_check.py --live
-snow sql "SELECT ..." --json --coerce   # real read-only queries
+flux_snowflake_tool_setup() {
+  unset FST
+  local version=v0.1.0 platform sum
+  case "$(uname -s)-$(uname -m)" in
+    Linux-x86_64) platform=linux-x86_64; sum=RELEASE_SHA256_LINUX_X86_64 ;;
+    Linux-aarch64) platform=linux-aarch64; sum=RELEASE_SHA256_LINUX_AARCH64 ;;
+    Darwin-arm64) platform=macos-aarch64; sum=RELEASE_SHA256_MACOS_AARCH64 ;;
+    *) echo "unsupported platform: $(uname -s)-$(uname -m)" >&2; return 1 ;;
+  esac
+  [[ $sum =~ ^[0-9a-f]{64}$ ]] || { echo "no pinned checksum for $platform: do not install" >&2; return 1; }
+  local dir="$HOME/.cache/flux-snowflake-tool/$version-$platform"
+  local name="flux-snowflake-tool-$version-$platform.tar.gz"
+  if [ ! -x "$dir/flux-snowflake-tool" ]; then
+    local tmp
+    tmp=$(mktemp -d) || return 1
+    curl --proto '=https' --tlsv1.2 -fsSL -o "$tmp/$name" \
+      "https://github.com/mazzdevs/flux-snowflake-tool/releases/download/$version/$name" &&
+      [ "$( (sha256sum "$tmp/$name" 2>/dev/null || shasum -a 256 "$tmp/$name") | cut -d' ' -f1)" = "$sum" ] &&
+      mkdir -p "$dir" && tar -xzf "$tmp/$name" -C "$dir" || {
+      rm -rf "$tmp" "$dir"
+      echo "download, checksum or extract failed" >&2
+      return 1
+    }
+    rm -rf "$tmp"
+  fi
+  [ "$("$dir/flux-snowflake-tool" --version 2>/dev/null)" = "flux-snowflake-tool ${version#v}" ] || {
+    echo "installed binary is missing or reports the wrong version: $dir" >&2
+    return 1
+  }
+  FST="$dir/flux-snowflake-tool"
+}
+flux_snowflake_tool_setup
 ```
 
-It is read-only (SELECT/WITH/SHOW/DESCRIBE/EXPLAIN only, refused locally before submission), fetches multi-partition results automatically, and never prints env values. Treat `snow sql` results like any Snowflake query output: object names and data may be customer-sensitive.
+- Do not use a floating "latest" download. To adopt a newer release, review it and change `version` and the checksums here.
+- Needs `curl`, `tar` and HTTPS access to github.com.
+
+### Use
+
+```bash
+"${FST:?Run flux_snowflake_tool_setup successfully in this shell first}" check                    # offline: every variable, each problem with a fix, no network
+"${FST:?Run flux_snowflake_tool_setup successfully in this shell first}" check --check-database   # + live SELECT 1 and the database context
+"${FST:?Run flux_snowflake_tool_setup successfully in this shell first}" query "select current_role()" --format json
+"${FST:?Run flux_snowflake_tool_setup successfully in this shell first}" list tables --database MYDB --schema MYSCHEMA
+```
+
+Exit codes: `0` ok, `2` configuration, usage or refused statement, `3` Snowflake or network failure. Errors name the variable and give a fix, and never print a value.
+
+### Limits and safety
+
+- `query` runs one `SELECT`, `WITH`, `SHOW`, `DESCRIBE` or `EXPLAIN` statement. The client-side guard also refuses writes, DDL, `CALL`, `SYSTEM$` functions and sequence `NEXTVAL`, but it is **not a security boundary**: it cannot see side effects of user-defined or external functions. The role's grants are the real limit.
+- Output is capped (`--limit`, default 100, max 10000) and only the first result partition is read. When the server reports more rows, the output says PARTIAL; do not treat such a result as complete.
+- `SNOWFLAKE_DEV_DATABASE` is used as the exact, case-sensitive stored name. `--database` and `--schema` take plain or double-quoted names.
+- A malformed `SNOWFLAKE_PRIVATE_KEY_PEM` is reported as an error even when the DER variable is valid, which is stricter than the Python helper above.
+- Query output can contain customer-sensitive object names or data; keep it out of PRs, logs and chat unless the task needs it.
 
 ## Mapping into the leaflogix apps
 
