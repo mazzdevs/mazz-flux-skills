@@ -26,16 +26,30 @@ Headless key-pair (JWT) auth from environment variables. This is **not** `extern
 
 If both key variables are set, the DER variable is used first. They can hold different keys, and only a key registered on the Snowflake user will authenticate.
 
-## Locate the skill directory
+## Get the pinned helper (works when only this SKILL.md is installed)
 
-Commands below use `SKILL_DIR`, the directory that contains this `SKILL.md`. They do not depend on the current working directory.
+The helper script and tests live in a public repository, not in the Library. Fetch them into a dedicated checkout pinned to a reviewed commit. Run this in the same shell as the commands below, because each tool call may start a fresh shell:
 
 ```bash
-# Installed from the Flux Library:
-SKILL_DIR="$HOME/.flux/library/skills/flux-snowflake-env"
-# Or a checkout of mazzdevs/mazz-flux-skills (adjust the clone path):
-# SKILL_DIR="/path/to/mazz-flux-skills/skills/flux-snowflake-env"
+unset SKILL_DIR
+PIN=5928c3ae55612ce7c1e578592110a468c88a9eb5
+HELPER_DIR="$HOME/.cache/flux-snowflake-env/$PIN"
+if [ ! -d "$HELPER_DIR/.git" ]; then
+  git clone --quiet https://github.com/mazzdevs/mazz-flux-skills.git "$HELPER_DIR" &&
+    git -C "$HELPER_DIR" -c advice.detachedHead=false checkout --quiet "$PIN"
+fi
+if [ "$(git -C "$HELPER_DIR" rev-parse HEAD 2>/dev/null)" = "$PIN" ] &&
+   [ -z "$(git -C "$HELPER_DIR" status --porcelain 2>/dev/null)" ]; then
+  SKILL_DIR="$HELPER_DIR/skills/flux-snowflake-env"
+else
+  echo "helper checkout missing, on the wrong commit or modified: stop and inspect $HELPER_DIR"
+fi
 ```
+
+- The checkout is dedicated to this skill. Never point it at your own working copy, and never reset, switch or clean an existing directory to make the check pass.
+- Do not use a floating `main`. To adopt newer helper code, review and test it, then change `PIN`.
+- Needs `git` and HTTPS access to github.com.
+- If `SKILL_DIR` stays unset, the commands below fail harmlessly; fix the checkout first.
 
 ## Safe presence and format check (offline)
 
@@ -43,7 +57,7 @@ SKILL_DIR="$HOME/.flux/library/skills/flux-snowflake-env"
 python3 "$SKILL_DIR/scripts/snowflake_env_check.py"
 ```
 
-Prints each variable as `set`/`MISSING`, whether the account is a valid endpoint form, and whether the key parses (RSA size and which variable). It never prints values. Exit codes: 0 = OK, 2 = configuration/format problem, 3 = live check failed.
+Prints each variable as `set`/`MISSING`, whether the account is a valid endpoint form, and whether the key parses (RSA size and which variable). If both key variables are set, it also compares their public-key fingerprints and warns when they are **different keypairs** (the base64 DER variable is the one used; check which one is registered for the Snowflake user). It never prints values. Exit codes: 0 = OK, 2 = configuration/format problem, 3 = live check failed.
 
 **Key format guarantee:** the helper accepts only unencrypted PKCS8 RSA keys. PEM must carry the `PRIVATE KEY` header (traditional `RSA PRIVATE KEY` and `ENCRYPTED PRIVATE KEY` are rejected); base64 DER must contain the PKCS8 RSA algorithm identifier near its start (PKCS1 DER is rejected). It does not check that the public half is registered on the Snowflake user; only `--live` can show that.
 
@@ -58,6 +72,14 @@ Requires `python3`, `cryptography` and `requests` (no Snowflake client needed). 
 Properties: HTTPS to `<account>.snowflakecomputing.com` only (account string is validated), certificate verification on, redirects refused, 10 s connect / 40 s read timeout plus a 30 s statement timeout, at most one retry for network errors/429/5xx and none for auth failures, output limited to fixed text, a validated version string and numeric codes.
 
 PASS is printed only when the response is exactly one row with `1`, a well-formed version and `true` for every configured role/warehouse/user comparison (unset variables are not compared). A `false`, NULL, missing, extra or malformed field fails with exit 3 and no response values are echoed.
+
+### Optional database access check
+
+```bash
+python3 "$SKILL_DIR/scripts/snowflake_env_check.py" --check-database
+```
+
+Implies `--live` and adds one more comparison: the same single statement runs with `SNOWFLAKE_DEV_DATABASE` as the session database and checks `CURRENT_DATABASE()`. PASS then also means the declared role can use that database. The name must be a plain identifier (letters, digits, `_`, `$`) and is sent as a request field, never spliced into SQL. It still proves nothing about schemas or tables.
 
 **What PASS proves:** the account resolves, the key is registered to the user, and the declared role/warehouse can start a session. **It does not prove** access to any database, schema or table, user OAuth consent, or that the instance's apps pick up the same values. Missing-object or privilege errors on real queries are not connection failures; check grants separately.
 
@@ -78,6 +100,8 @@ Auth success says nothing about row filters. App queries filter on a storage nam
 | `INVALID - encrypted` | Passphrase-protected key | Export an unencrypted PKCS8 key. |
 | `http=401 snowflake_code=390144` | JWT rejected: key not registered for the user, wrong account/user, or clock skew | Check the key's public half is assigned to this user and the account is correct. Do not retry in a loop. |
 | `session does not match env for: ...` or a not-granted error | Session role/warehouse/user differs from the declared env, or the credential cannot use the declared role | Ask the Snowflake admin; do not probe other roles with the instance credential. |
+| `hint: the configured role is not granted...` / `role does not exist...` | Server message said the role is missing or not granted to this user | Ask the Snowflake admin to grant it; do not try other roles. |
+| `hint: ... warehouse does not exist...` / `... database ... no USAGE` | Warehouse or database is missing, or the role lacks USAGE | Check the declared name and grants with the Snowflake admin. |
 | `network ...` / timeouts | Egress or DNS | Check network/WARP access. |
 
 ## Secret handling
@@ -92,4 +116,4 @@ Auth success says nothing about row filters. App queries filter on a storage nam
 python3 -m unittest discover -s "$SKILL_DIR/tests" -v
 ```
 
-Offline: PEM, base64 DER, damaged PEM, malformed/missing/encrypted/PKCS1/non-RSA keys, a response-row validation matrix (false comparisons, wrong `SELECT 1`, NULL, malformed or unexpected fields), exit codes, account normalization and unsafe-account rejection, JWT claims and signature, request hardening, error sanitization and masking.
+Offline: key-variable agreement, `--check-database` request shape and identifier validation, message hints, PEM, base64 DER, damaged PEM, malformed/missing/encrypted/PKCS1/non-RSA keys, a response-row validation matrix (false comparisons, wrong `SELECT 1`, NULL, malformed or unexpected fields), exit codes, account normalization and unsafe-account rejection, JWT claims and signature, request hardening, error sanitization and masking.
