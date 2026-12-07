@@ -32,7 +32,9 @@ If both key variables are set, the DER variable is used first. They can hold dif
 python3 skills/flux-snowflake-env/scripts/snowflake_env_check.py
 ```
 
-Prints each variable as `set`/`MISSING`, whether the account is a valid endpoint form, and whether the key parses (RSA size and which variable). It never prints values. Exit 0 = OK, 2 = problem.
+Prints each variable as `set`/`MISSING`, whether the account is a valid endpoint form, and whether the key parses (RSA size and which variable). It never prints values. Exit codes: 0 = OK, 2 = configuration/format problem, 3 = live check failed.
+
+**Key format guarantee:** the helper accepts only unencrypted PKCS8 RSA keys. PEM must carry the `PRIVATE KEY` header (traditional `RSA PRIVATE KEY` and `ENCRYPTED PRIVATE KEY` are rejected); base64 DER must contain the PKCS8 RSA algorithm identifier near its start (PKCS1 DER is rejected). It does not check that the public half is registered on the Snowflake user; only `--live` can show that.
 
 ## Live connectivity smoke test
 
@@ -42,7 +44,9 @@ python3 skills/flux-snowflake-env/scripts/snowflake_env_check.py --live
 
 Requires `python3`, `cryptography` and `requests` (no Snowflake client needed). It signs a key-pair JWT in memory and sends one constant statement (`SELECT 1` plus `CURRENT_VERSION()` and role/warehouse/user comparisons against the env) to the Snowflake SQL REST API v2 using the **declared** role and warehouse. It is a compatibility fallback, not the client the apps use and not a general SQL runner.
 
-Properties: HTTPS to `<account>.snowflakecomputing.com` only (account string is validated), certificate verification on, redirects refused, 10 s connect / 40 s read timeout plus a 30 s statement timeout, at most one retry for network errors/429/5xx and none for auth failures, output limited to booleans, version and numeric codes.
+Properties: HTTPS to `<account>.snowflakecomputing.com` only (account string is validated), certificate verification on, redirects refused, 10 s connect / 40 s read timeout plus a 30 s statement timeout, at most one retry for network errors/429/5xx and none for auth failures, output limited to fixed text, a validated version string and numeric codes.
+
+PASS is printed only when the response is exactly one row with `1`, a well-formed version and `true` for every configured role/warehouse/user comparison (unset variables are not compared). A `false`, NULL, missing, extra or malformed field fails with exit 3 and no response values are echoed.
 
 **What PASS proves:** the account resolves, the key is registered to the user, and the declared role/warehouse can start a session. **It does not prove** access to any database, schema or table, user OAuth consent, or that the instance's apps pick up the same values. Missing-object or privilege errors on real queries are not connection failures; check grants separately.
 
@@ -59,15 +63,15 @@ Auth success says nothing about row filters. App queries filter on a storage nam
 | Output | Likely cause | Action |
 |---|---|---|
 | `MISSING` | Variable not injected into this instance | Set it as an instance var/secret and restart; do not export it in a shell only. |
-| `private key: INVALID - not PEM` / `could not be parsed` | Newlines lost, wrong format, base64 of PEM text instead of DER | Prefer `SNOWFLAKE_PRIVATE_KEY_B64_DER`. The check repairs collapsed or `\n`-escaped PEM, but apps may not. |
+| `private key: INVALID - not PEM` / `not PKCS8` / `could not be parsed` | Newlines lost, wrong format, base64 of PEM text instead of DER | Prefer `SNOWFLAKE_PRIVATE_KEY_B64_DER`. The check repairs collapsed or `\n`-escaped PEM, but apps may not. |
 | `INVALID - encrypted` | Passphrase-protected key | Export an unencrypted PKCS8 key. |
 | `http=401 snowflake_code=390144` | JWT rejected: key not registered for the user, wrong account/user, or clock skew | Check the key's public half is assigned to this user and the account is correct. Do not retry in a loop. |
-| role/warehouse `false` or a not-granted error | Credential cannot use the declared role | Ask the Snowflake admin; do not probe other roles with the instance credential. |
+| `session does not match env for: ...` or a not-granted error | Session role/warehouse/user differs from the declared env, or the credential cannot use the declared role | Ask the Snowflake admin; do not probe other roles with the instance credential. |
 | `network ...` / timeouts | Egress or DNS | Check network/WARP access. |
 
 ## Secret handling
 
-- Check only names and presence (`env | cut -d= -f1 | grep '^SNOWFLAKE'`); never `env`, `printenv` or `echo` values.
+- Enumerate variable names only, never values: `python3 -c "import os; print(sorted(k for k in os.environ if k.upper().startswith('SNOWFLAKE')))"`, or run the check script. Never run `env`, `printenv` or `echo` on these variables.
 - Keep keys in memory; do not write them to files, logs, PR text or chat. If a temp file is unavoidable, use mode 0600 under `$HOME` and delete it.
 - Use your own personal Snowflake identity for real customer data. A shared service identity passing `SELECT 1` only shows the plumbing works.
 
@@ -77,4 +81,4 @@ Auth success says nothing about row filters. App queries filter on a storage nam
 python3 -m unittest discover -s skills/flux-snowflake-env/tests -v
 ```
 
-Offline: PEM, base64 DER, damaged PEM, malformed/missing/encrypted/non-RSA keys, account normalization and unsafe-account rejection, JWT claims and signature, request hardening, error sanitization and masking.
+Offline: PEM, base64 DER, damaged PEM, malformed/missing/encrypted/PKCS1/non-RSA keys, a response-row validation matrix (false comparisons, wrong `SELECT 1`, NULL, malformed or unexpected fields), exit codes, account normalization and unsafe-account rejection, JWT claims and signature, request hardening, error sanitization and masking.

@@ -21,6 +21,11 @@ PEM = KEY.private_bytes(*PKCS8, serialization.NoEncryption()).decode()
 DER_B64 = base64.b64encode(KEY.private_bytes(
     serialization.Encoding.DER, serialization.PrivateFormat.PKCS8,
     serialization.NoEncryption())).decode()
+PKCS1_PEM = KEY.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.TraditionalOpenSSL,
+                              serialization.NoEncryption()).decode()
+PKCS1_DER_B64 = base64.b64encode(KEY.private_bytes(
+    serialization.Encoding.DER, serialization.PrivateFormat.TraditionalOpenSSL,
+    serialization.NoEncryption())).decode()
 ENV = {"SNOWFLAKE_ACCOUNT": "Org-Acct", "SNOWFLAKE_USER": "svc.user@example.com",
        "SNOWFLAKE_ROLE": "SOME_ROLE", "SNOWFLAKE_WAREHOUSE": "SOME_WH"}
 
@@ -73,6 +78,8 @@ class KeyFormats(unittest.TestCase):
             "truncated pem": {"SNOWFLAKE_PRIVATE_KEY_PEM": PEM[:200]},
             "encrypted": {"SNOWFLAKE_PRIVATE_KEY_PEM": encrypted},
             "not rsa": {"SNOWFLAKE_PRIVATE_KEY_PEM": ec_pem},
+            "pkcs1 pem": {"SNOWFLAKE_PRIVATE_KEY_PEM": PKCS1_PEM},
+            "pkcs1 der": {"SNOWFLAKE_PRIVATE_KEY_B64_DER": PKCS1_DER_B64},
         }
         for name, env in cases.items():
             with self.subTest(name), self.assertRaises(s.ConfigError):
@@ -164,6 +171,61 @@ class CheckAndLive(unittest.TestCase):
                 self.assertNotIn("SOME_ROLE", out)
                 self.assertNotIn("example.com", out)
 
+    def test_success_row_validation_matrix(self):
+        good = ["1", "10.43.102", "true", "true", "true"]
+        cases = {
+            "role false": (good[:2] + ["false", "true", "true"], "role"),
+            "warehouse false": (good[:3] + ["false", "true"], "warehouse"),
+            "user false": (good[:4] + ["false"], "user"),
+            "wrong select": (["0"] + good[1:], "unexpected value"),
+            "null select": ([None] + good[1:], "unexpected response shape"),
+            "null flag": (good[:2] + [None, "true", "true"], "unexpected response shape"),
+            "non-boolean flag": (good[:2] + ["SYNTHETIC_UNSAFE_VALUE", "true", "true"],
+                                 "unexpected response shape"),
+            "unsafe version": (["1", "SYNTHETIC_UNSAFE_VALUE"] + good[2:], "unexpected response shape"),
+            "numeric cell": (["1", "10.43.102", True, "true", "true"], "unexpected response shape"),
+            "missing field": (good[:-1], "unexpected response shape"),
+            "extra field": (good + ["true"], "unexpected response shape"),
+            "empty row": ([], "unexpected response shape"),
+        }
+        for name, (row, expect) in cases.items():
+            with self.subTest(name):
+                lines, ok = s.run_live(self.env(), post=mock.Mock(
+                    return_value=FakeResponse(200, {"data": [row]})))
+                out = "\n".join(lines)
+                self.assertFalse(ok)
+                self.assertNotIn("PASS", out)
+                self.assertIn(expect, out)
+                self.assertNotIn("SYNTHETIC_UNSAFE_VALUE", out)
+                self.assertNotIn("10.43.102", out)
+        for name, payload in {"no rows": {"data": []}, "two rows": {"data": [good, good]},
+                              "row not list": {"data": ["x"]}, "data missing": {},
+                              "payload list": [good], "data null": {"data": None}}.items():
+            with self.subTest(name):
+                lines, ok = s.run_live(self.env(), post=mock.Mock(
+                    return_value=FakeResponse(200, payload)))
+                self.assertFalse(ok)
+                self.assertEqual(lines, ["live: FAIL unexpected response shape"])
+
+    def test_only_configured_fields_are_compared(self):
+        env = {**self.env(), "SNOWFLAKE_ROLE": "", "SNOWFLAKE_WAREHOUSE": ""}
+        post = mock.Mock(return_value=FakeResponse(200, {"data": [["1", "10.43.102", "true"]]}))
+        lines, ok = s.run_live(env, post=post)
+        self.assertTrue(ok)
+        self.assertEqual(lines[-1], "user matches env: true")
+        body = post.call_args.kwargs["json"]
+        self.assertEqual(len(body["bindings"]), 1)
+        self.assertNotIn("role", body)
+        self.assertNotIn("warehouse", body)
+        self.assertNotIn("CURRENT_ROLE", body["statement"])
+
+    def test_statement_is_constant_read_only(self):
+        post = mock.Mock(return_value=FakeResponse(200, {"data": [["1", "1.2.3", "true", "true", "true"]]}))
+        s.run_live(self.env(), post=post)
+        self.assertEqual(post.call_args.kwargs["json"]["statement"],
+                         "SELECT 1, CURRENT_VERSION(), UPPER(CURRENT_ROLE()) = UPPER(?), "
+                         "UPPER(CURRENT_WAREHOUSE()) = UPPER(?), UPPER(CURRENT_USER()) = UPPER(?)")
+
     def test_retry_is_bounded(self):
         import requests
         post = mock.Mock(side_effect=requests.ConnectionError("boom SOME_ROLE"))
@@ -184,6 +246,12 @@ class CheckAndLive(unittest.TestCase):
             self.assertEqual(s.main([], env=self.env()), 0)
             self.assertEqual(s.main(["--live"], env={}), 2)
         live.assert_not_called()
+        with contextlib.redirect_stdout(buf), mock.patch.object(
+                s, "run_live", return_value=(["live: FAIL x"], False)):
+            self.assertEqual(s.main(["--live"], env=self.env()), 3)
+        with contextlib.redirect_stdout(buf), mock.patch.object(
+                s, "run_live", return_value=(["live: PASS"], True)):
+            self.assertEqual(s.main(["--live"], env=self.env()), 0)
         self.assertNotIn(DER_B64, buf.getvalue())
 
 
