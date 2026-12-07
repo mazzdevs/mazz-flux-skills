@@ -1,0 +1,80 @@
+---
+name: flux-snowflake-env
+description: Verify and troubleshoot a headless Snowflake key-pair connection built from the SNOWFLAKE_* environment variables that Flux/VAPE instances inject (SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, SNOWFLAKE_ROLE, SNOWFLAKE_WAREHOUSE, SNOWFLAKE_PRIVATE_KEY_PEM or SNOWFLAKE_PRIVATE_KEY_B64_DER). Use when a Flux/VAPE instance needs to confirm its Snowflake env vars, key format or role/warehouse wiring, or when app queries come back empty after auth works. Not for browser SSO or the Guardian OAuth Snowflake MCP tool.
+---
+
+# Flux/VAPE Snowflake env-var connection
+
+Headless key-pair (JWT) auth from environment variables. This is **not** `externalbrowser`/OS-keychain laptop SSO, and **not** the Guardian OAuth `snowflake` MCP tool; those are separate paths.
+
+## When to use
+
+- Confirm that an instance's `SNOWFLAKE_*` variables are present, well-formed and accepted by Snowflake.
+- Diagnose "not granted" / "JWT invalid" errors or empty app results when auth seems fine.
+
+## Variables (names only; never print values)
+
+| Variable | Kind | Format |
+|---|---|---|
+| `SNOWFLAKE_ACCOUNT` | required | Account identifier, e.g. `<org>-<account>` (or a locator). Must be the account that actually holds the data you need; dev and prod accounts are separate. |
+| `SNOWFLAKE_USER` | required | Snowflake login name (often an email). |
+| `SNOWFLAKE_PRIVATE_KEY_B64_DER` | key (option A) | Single-line base64 of the raw **unencrypted PKCS8 DER** bytes (not PEM text). Survives secret UIs that strip newlines. |
+| `SNOWFLAKE_PRIVATE_KEY_PEM` | key (option B) | **Unencrypted PKCS8 PEM** (`-----BEGIN PRIVATE KEY-----`) with real line breaks. |
+| `SNOWFLAKE_ROLE` | optional | Role used for the session. A key-pair credential may be allowed fewer roles than your interactive SSO login. |
+| `SNOWFLAKE_WAREHOUSE` | optional | Warehouse for the session. |
+| `SNOWFLAKE_DEV_DATABASE` | optional | Fallback database name for apps; not part of the connection itself. |
+
+If both key variables are set, the DER variable is used first. They can hold different keys, and only a key registered on the Snowflake user will authenticate.
+
+## Safe presence and format check (offline)
+
+```bash
+python3 skills/flux-snowflake-env/scripts/snowflake_env_check.py
+```
+
+Prints each variable as `set`/`MISSING`, whether the account is a valid endpoint form, and whether the key parses (RSA size and which variable). It never prints values. Exit 0 = OK, 2 = problem.
+
+## Live connectivity smoke test
+
+```bash
+python3 skills/flux-snowflake-env/scripts/snowflake_env_check.py --live
+```
+
+Requires `python3`, `cryptography` and `requests` (no Snowflake client needed). It signs a key-pair JWT in memory and sends one constant statement (`SELECT 1` plus `CURRENT_VERSION()` and role/warehouse/user comparisons against the env) to the Snowflake SQL REST API v2 using the **declared** role and warehouse. It is a compatibility fallback, not the client the apps use and not a general SQL runner.
+
+Properties: HTTPS to `<account>.snowflakecomputing.com` only (account string is validated), certificate verification on, redirects refused, 10 s connect / 40 s read timeout plus a 30 s statement timeout, at most one retry for network errors/429/5xx and none for auth failures, output limited to booleans, version and numeric codes.
+
+**What PASS proves:** the account resolves, the key is registered to the user, and the declared role/warehouse can start a session. **It does not prove** access to any database, schema or table, user OAuth consent, or that the instance's apps pick up the same values. Missing-object or privilege errors on real queries are not connection failures; check grants separately.
+
+## Mapping into the leaflogix apps
+
+The .NET apps do not read `SNOWFLAKE_*` directly. The dev run steps in the app repo's `bolt.yaml` build `SnowflakeSettings__*` per-connection settings (account, user, private key, role, warehouse) from the bare `SNOWFLAKE_*` variables and overwrite any `SnowflakeSettings__*` values of those kinds you set yourself, so change the bare `SNOWFLAKE_*` variables. `SnowflakeSettings__Databases__*` and `SnowflakeSettings__DefaultStorage` keep a value you set. A plain env var is read literally by .NET (no `\n` unescaping), which is why a base64 DER key is the safer secret format. Environment variable names are case-sensitive on Linux; confirm the exact casing your instance uses.
+
+## Successful auth but empty app data
+
+Auth success says nothing about row filters. App queries filter on a storage name (`_storage = '<name>'`). `SnowflakeSettings__DefaultStorage` can be ignored at runtime in VAPE dev builds, where the storage context may be renamed to an instance-specific name that has no rows, so queries return empty results with no error. A `200` with empty data is a data/config question, not a permission one. Confirm the storage literal the app actually sends, and run the same filter directly in Snowflake first. Changing the app's `bolt.yaml` or storage context is the app owner's call; do not patch it as a side effect of debugging, and never commit local edits. See the internal runbook "VAPE Runbook: Connecting to Real Snowflake Data" (Flux Pages) for the owner-approved procedure.
+
+## Failure guide
+
+| Output | Likely cause | Action |
+|---|---|---|
+| `MISSING` | Variable not injected into this instance | Set it as an instance var/secret and restart; do not export it in a shell only. |
+| `private key: INVALID - not PEM` / `could not be parsed` | Newlines lost, wrong format, base64 of PEM text instead of DER | Prefer `SNOWFLAKE_PRIVATE_KEY_B64_DER`. The check repairs collapsed or `\n`-escaped PEM, but apps may not. |
+| `INVALID - encrypted` | Passphrase-protected key | Export an unencrypted PKCS8 key. |
+| `http=401 snowflake_code=390144` | JWT rejected: key not registered for the user, wrong account/user, or clock skew | Check the key's public half is assigned to this user and the account is correct. Do not retry in a loop. |
+| role/warehouse `false` or a not-granted error | Credential cannot use the declared role | Ask the Snowflake admin; do not probe other roles with the instance credential. |
+| `network ...` / timeouts | Egress or DNS | Check network/WARP access. |
+
+## Secret handling
+
+- Check only names and presence (`env | cut -d= -f1 | grep '^SNOWFLAKE'`); never `env`, `printenv` or `echo` values.
+- Keep keys in memory; do not write them to files, logs, PR text or chat. If a temp file is unavoidable, use mode 0600 under `$HOME` and delete it.
+- Use your own personal Snowflake identity for real customer data. A shared service identity passing `SELECT 1` only shows the plumbing works.
+
+## Tests
+
+```bash
+python3 -m unittest discover -s skills/flux-snowflake-env/tests -v
+```
+
+Offline: PEM, base64 DER, damaged PEM, malformed/missing/encrypted/non-RSA keys, account normalization and unsafe-account rejection, JWT claims and signature, request hardening, error sanitization and masking.

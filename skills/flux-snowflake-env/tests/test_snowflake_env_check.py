@@ -1,0 +1,191 @@
+import base64
+import contextlib
+import hashlib
+import io
+import json
+import os
+import sys
+import unittest
+from unittest import mock
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
+import snowflake_env_check as s  # noqa: E402
+
+from cryptography.hazmat.primitives import serialization  # noqa: E402
+from cryptography.hazmat.primitives.asymmetric import ec, padding, rsa  # noqa: E402
+from cryptography.hazmat.primitives.hashes import SHA256  # noqa: E402
+
+KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+PKCS8 = serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8
+PEM = KEY.private_bytes(*PKCS8, serialization.NoEncryption()).decode()
+DER_B64 = base64.b64encode(KEY.private_bytes(
+    serialization.Encoding.DER, serialization.PrivateFormat.PKCS8,
+    serialization.NoEncryption())).decode()
+ENV = {"SNOWFLAKE_ACCOUNT": "Org-Acct", "SNOWFLAKE_USER": "svc.user@example.com",
+       "SNOWFLAKE_ROLE": "SOME_ROLE", "SNOWFLAKE_WAREHOUSE": "SOME_WH"}
+
+
+def b64url_decode(part):
+    return base64.urlsafe_b64decode(part + "=" * (-len(part) % 4))
+
+
+class FakeResponse:
+    def __init__(self, status=200, payload=None):
+        self.status_code, self._payload = status, payload
+
+    def json(self):
+        if self._payload is None:
+            raise ValueError
+        return self._payload
+
+
+class KeyFormats(unittest.TestCase):
+    def test_pem(self):
+        key, src = s.load_private_key({"SNOWFLAKE_PRIVATE_KEY_PEM": PEM})
+        self.assertEqual(src, "SNOWFLAKE_PRIVATE_KEY_PEM")
+        self.assertEqual(key.private_numbers(), KEY.private_numbers())
+
+    def test_b64_der(self):
+        key, src = s.load_private_key({"SNOWFLAKE_PRIVATE_KEY_B64_DER": DER_B64})
+        self.assertEqual(src, "SNOWFLAKE_PRIVATE_KEY_B64_DER")
+        self.assertEqual(key.private_numbers(), KEY.private_numbers())
+
+    def test_b64_der_wins_when_both_set(self):
+        _, src = s.load_private_key({"SNOWFLAKE_PRIVATE_KEY_PEM": PEM,
+                                     "SNOWFLAKE_PRIVATE_KEY_B64_DER": DER_B64})
+        self.assertEqual(src, "SNOWFLAKE_PRIVATE_KEY_B64_DER")
+
+    def test_damaged_pem_is_repaired(self):
+        for damaged in (PEM.replace("\n", " "), PEM.replace("\n", "\\n")):
+            key, _ = s.load_private_key({"SNOWFLAKE_PRIVATE_KEY_PEM": damaged})
+            self.assertEqual(key.private_numbers(), KEY.private_numbers())
+
+    def test_rejections(self):
+        encrypted = KEY.private_bytes(*PKCS8, serialization.BestAvailableEncryption(b"pw")).decode()
+        ec_pem = ec.generate_private_key(ec.SECP256R1()).private_bytes(
+            *PKCS8, serialization.NoEncryption()).decode()
+        cases = {
+            "missing": {},
+            "blank": {"SNOWFLAKE_PRIVATE_KEY_PEM": "  "},
+            "not pem": {"SNOWFLAKE_PRIVATE_KEY_PEM": "hello"},
+            "bad base64": {"SNOWFLAKE_PRIVATE_KEY_B64_DER": "!!!not-base64!!!"},
+            "base64 not a key": {"SNOWFLAKE_PRIVATE_KEY_B64_DER": base64.b64encode(b"abc").decode()},
+            "truncated pem": {"SNOWFLAKE_PRIVATE_KEY_PEM": PEM[:200]},
+            "encrypted": {"SNOWFLAKE_PRIVATE_KEY_PEM": encrypted},
+            "not rsa": {"SNOWFLAKE_PRIVATE_KEY_PEM": ec_pem},
+        }
+        for name, env in cases.items():
+            with self.subTest(name), self.assertRaises(s.ConfigError):
+                s.load_private_key(env)
+
+
+class AccountRules(unittest.TestCase):
+    def test_normalization(self):
+        self.assertEqual(s.account_parts("Org-Acct"), ("org-acct.snowflakecomputing.com", "ORG-ACCT"))
+        self.assertEqual(s.account_parts("xy12345.us-east-2.aws")[1], "XY12345")
+        self.assertEqual(s.account_parts("Org_Acct")[0], "org-acct.snowflakecomputing.com")
+        self.assertEqual(s.account_parts("org-acct.global")[1], "ORG-ACCT-GLOBAL")
+        self.assertEqual(s.account_parts("org-acct.snowflakecomputing.com")[0],
+                         "org-acct.snowflakecomputing.com")
+
+    def test_unsafe_accounts_rejected(self):
+        for bad in ("", "evil.example.com/x", "a@b", "a:443", "a b", "-a", "a..b", "a#b", "a?b",
+                    "../x", "a\nb"):
+            with self.subTest(bad), self.assertRaises(s.ConfigError):
+                s.account_parts(bad)
+
+
+class Jwt(unittest.TestCase):
+    def test_claims_and_signature(self):
+        token = s.make_jwt(KEY, "Org-Acct", "svc.user@example.com", now=1_700_000_000)
+        header, payload, sig = token.split(".")
+        self.assertEqual(json.loads(b64url_decode(header)), {"alg": "RS256", "typ": "JWT"})
+        claims = json.loads(b64url_decode(payload))
+        pub = KEY.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+        fp = "SHA256:" + base64.b64encode(hashlib.sha256(pub).digest()).decode()
+        self.assertEqual(claims["sub"], "ORG-ACCT.SVC.USER@EXAMPLE.COM")
+        self.assertEqual(claims["iss"], f"ORG-ACCT.SVC.USER@EXAMPLE.COM.{fp}")
+        self.assertEqual((claims["iat"], claims["exp"]), (1_700_000_000, 1_700_000_300))
+        KEY.public_key().verify(b64url_decode(sig), f"{header}.{payload}".encode(),
+                                padding.PKCS1v15(), SHA256())
+
+
+class CheckAndLive(unittest.TestCase):
+    def env(self, **extra):
+        return {**ENV, "SNOWFLAKE_PRIVATE_KEY_B64_DER": DER_B64, **extra}
+
+    def test_check_masks_values(self):
+        lines, ok = s.check_env(self.env(SNOWFLAKE_PRIVATE_KEY_PEM=PEM))
+        out = "\n".join(lines)
+        self.assertTrue(ok)
+        for secret in (*ENV.values(), DER_B64, PEM, PEM.splitlines()[1]):
+            self.assertNotIn(secret, out)
+
+    def test_check_reports_missing_and_invalid(self):
+        lines, ok = s.check_env({"SNOWFLAKE_ACCOUNT": "bad/host", "SNOWFLAKE_PRIVATE_KEY_PEM": "x"})
+        out = "\n".join(lines)
+        self.assertFalse(ok)
+        self.assertIn("SNOWFLAKE_USER: MISSING", out)
+        self.assertIn("account: INVALID", out)
+        self.assertIn("private key: INVALID", out)
+        self.assertNotIn("bad/host", out)
+
+    def test_live_request_shape_and_success(self):
+        row = ["1", "9.9.9", "true", "true", "true"]
+        post = mock.Mock(return_value=FakeResponse(200, {"data": [row]}))
+        lines, ok = s.run_live(self.env(), post=post)
+        self.assertTrue(ok)
+        (url,), kw = post.call_args
+        self.assertEqual(url, "https://org-acct.snowflakecomputing.com/api/v2/statements")
+        self.assertIs(kw["verify"], True)
+        self.assertIs(kw["allow_redirects"], False)
+        self.assertEqual(kw["timeout"], (10, 40))
+        self.assertEqual(kw["json"]["timeout"], 30)
+        self.assertEqual(kw["json"]["role"], "SOME_ROLE")
+        self.assertEqual(kw["headers"]["X-Snowflake-Authorization-Token-Type"], "KEYPAIR_JWT")
+        self.assertNotIn("SOME_ROLE", "\n".join(lines))
+
+    def test_live_failures_are_sanitized(self):
+        secret_msg = {"code": "390144", "message": "leaks SOME_ROLE svc.user@example.com"}
+        cases = [
+            (FakeResponse(401, secret_msg), "snowflake_code=390144"),
+            (FakeResponse(422, {"code": "<script>"}), "snowflake_code=unparsed"),
+            (FakeResponse(403, None), "snowflake_code=unparsed"),
+            (FakeResponse(302, None), "redirect refused"),
+            (FakeResponse(200, {"data": []}), "unexpected response shape"),
+        ]
+        for resp, expect in cases:
+            with self.subTest(expect):
+                lines, ok = s.run_live(self.env(), post=mock.Mock(return_value=resp))
+                out = "\n".join(lines)
+                self.assertFalse(ok)
+                self.assertIn(expect, out)
+                self.assertNotIn("SOME_ROLE", out)
+                self.assertNotIn("example.com", out)
+
+    def test_retry_is_bounded(self):
+        import requests
+        post = mock.Mock(side_effect=requests.ConnectionError("boom SOME_ROLE"))
+        with mock.patch.object(s.time, "sleep"):
+            lines, ok = s.run_live(self.env(), post=post)
+        self.assertFalse(ok)
+        self.assertEqual(post.call_count, 2)
+        self.assertEqual(lines, ["live: FAIL network ConnectionError"])
+
+    def test_auth_failure_not_retried(self):
+        post = mock.Mock(return_value=FakeResponse(401, {"code": "390144"}))
+        s.run_live(self.env(), post=post)
+        self.assertEqual(post.call_count, 1)
+
+    def test_main_exit_codes_and_no_network_without_flag(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), mock.patch.object(s, "run_live") as live:
+            self.assertEqual(s.main([], env=self.env()), 0)
+            self.assertEqual(s.main(["--live"], env={}), 2)
+        live.assert_not_called()
+        self.assertNotIn(DER_B64, buf.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()
