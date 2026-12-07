@@ -255,5 +255,90 @@ class CheckAndLive(unittest.TestCase):
         self.assertNotIn(DER_B64, buf.getvalue())
 
 
+class DatabaseAndKeyChecks(unittest.TestCase):
+    OTHER = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    OTHER_PEM = OTHER.private_bytes(*PKCS8, serialization.NoEncryption()).decode()
+
+    def env(self, **extra):
+        return {**ENV, "SNOWFLAKE_PRIVATE_KEY_B64_DER": DER_B64,
+                "SNOWFLAKE_DEV_DATABASE": "SOME_DB", **extra}
+
+    def test_key_agreement_same_different_unparsable_and_masked(self):
+        cases = [(PEM, "same keypair"), (self.OTHER_PEM, "DIFFERENT keypairs"),
+                 ("not a key", "could not be parsed")]
+        for pem, expect in cases:
+            with self.subTest(expect):
+                lines, ok = s.check_env(self.env(SNOWFLAKE_PRIVATE_KEY_PEM=pem))
+                out = "\n".join(lines)
+                self.assertTrue(ok)
+                self.assertIn(expect, out)
+                for secret in (DER_B64, PEM, self.OTHER_PEM, "SOME_DB"):
+                    self.assertNotIn(secret, out)
+        lines, _ = s.check_env(self.env())
+        self.assertNotIn("key variables", "\n".join(lines))
+
+    def test_check_database_adds_one_constant_comparison(self):
+        row = ["1", "9.9.9", "true", "true", "true", "true"]
+        post = mock.Mock(return_value=FakeResponse(200, {"data": [row]}))
+        lines, ok = s.run_live(self.env(), post=post, check_database=True)
+        out = "\n".join(lines)
+        self.assertTrue(ok)
+        body = post.call_args[1]["json"]
+        self.assertEqual(body["database"], "SOME_DB")
+        self.assertIn("UPPER(CURRENT_DATABASE()) = UPPER(?)", body["statement"])
+        self.assertNotIn("SOME_DB", body["statement"])
+        self.assertEqual(body["bindings"]["4"]["value"], "SOME_DB")
+        self.assertIn("database matches env: true", out)
+        self.assertIn("database is usable by the role", out)
+        self.assertNotIn("SOME_DB", out)
+
+    def test_database_not_sent_without_flag(self):
+        post = mock.Mock(return_value=FakeResponse(200, {"data": [["1", "9.9.9", "true", "true", "true"]]}))
+        s.run_live(self.env(), post=post)
+        self.assertNotIn("database", post.call_args[1]["json"])
+
+    def test_check_database_requires_plain_identifier(self):
+        for bad in ("", "a b", "x;DROP", 'a"b', "1abc"):
+            with self.subTest(bad):
+                env = self.env(SNOWFLAKE_DEV_DATABASE=bad)
+                with self.assertRaises(s.ConfigError):
+                    s.run_live(env, post=mock.Mock(), check_database=True)
+
+    def test_database_mismatch_fails(self):
+        row = ["1", "9.9.9", "true", "true", "true", "false"]
+        lines, ok = s.run_live(self.env(), post=mock.Mock(return_value=FakeResponse(200, {"data": [row]})),
+                               check_database=True)
+        self.assertFalse(ok)
+        self.assertIn("does not match env for: database", "\n".join(lines))
+
+    def test_message_hints_are_fixed_text(self):
+        cases = [
+            ("Role 'SOME_ROLE' specified in the connect string is not granted to this user.", "not granted"),
+            ("Role 'SOME_ROLE' specified in the connect string does not exist or not authorized.", "role does not exist"),
+            ("Warehouse 'SOME_WH' does not exist or not authorized.", "warehouse does not exist"),
+            ("Database 'SOME_DB' does not exist or not authorized.", "no USAGE"),
+        ]
+        for message, expect in cases:
+            with self.subTest(expect):
+                resp = FakeResponse(390, {"code": "123456", "message": message})
+                resp.status_code = 400
+                lines, ok = s.run_live(self.env(), post=mock.Mock(return_value=resp))
+                out = "\n".join(lines)
+                self.assertFalse(ok)
+                self.assertIn(expect, out)
+                for leaked in ("SOME_ROLE", "SOME_WH", "SOME_DB"):
+                    self.assertNotIn(leaked, out)
+        resp = FakeResponse(400, {"code": "1", "message": "unrelated failure SOME_ROLE"})
+        lines, _ = s.run_live(self.env(), post=mock.Mock(return_value=resp))
+        self.assertFalse(any(l.startswith("hint:") for l in lines))
+
+    def test_main_check_database_implies_live(self):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf), mock.patch.object(
+                s, "run_live", return_value=(["live: PASS"], True)) as live:
+            self.assertEqual(s.main(["--check-database"], env=self.env()), 0)
+        live.assert_called_once_with(mock.ANY, check_database=True)
+
+
 if __name__ == "__main__":
     unittest.main()

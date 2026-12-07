@@ -23,6 +23,7 @@ OPTIONAL = ("SNOWFLAKE_ROLE", "SNOWFLAKE_WAREHOUSE", "SNOWFLAKE_DEV_DATABASE")
 
 _RSA_ALGORITHM_OID = bytes.fromhex("2a864886f70d010101")
 _VERSION_RE = re.compile(r"\d{1,3}(\.\d{1,3}){1,3}")
+_DB_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_$]{0,254}")
 _PEM_RE = re.compile(r"-----BEGIN ([A-Z ]+)-----(.*?)-----END \1-----", re.S)
 
 
@@ -131,11 +132,33 @@ def check_env(env):
     except ConfigError as exc:
         lines.append(f"private key: INVALID - {exc}")
         ok = False
+        return lines, ok
+    if all(env.get(n, "").strip() for n in KEY_VARS):
+        lines.append(_key_agreement(env, key, source))
     return lines, ok
 
 
-def run_live(env, post=None):
-    """Single SELECT 1 round trip. Returns (report lines, ok)."""
+def _public_fingerprint(key):
+    der = key.public_key().public_bytes(
+        serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
+    return hashlib.sha256(der).digest()
+
+
+def _key_agreement(env, used_key, source):
+    """Compare the two key variables by public-key fingerprint; never prints either."""
+    other_name = KEY_VARS[1] if source == KEY_VARS[0] else KEY_VARS[0]
+    try:
+        other, _ = load_private_key({k: v for k, v in env.items() if k != source})
+    except ConfigError:
+        return f"key variables: {other_name} is set but could not be parsed ({source} is used)"
+    if _public_fingerprint(other) == _public_fingerprint(used_key):
+        return "key variables: both set and the same keypair"
+    return (f"key variables: WARNING both set but DIFFERENT keypairs; {source} is used, "
+            f"so check which one is registered for the Snowflake user")
+
+
+def run_live(env, post=None, check_database=False):
+    """Single read-only SELECT round trip. Returns (report lines, ok)."""
     import requests
     post = post or requests.post
     key, _ = load_private_key(env)
@@ -147,6 +170,11 @@ def run_live(env, post=None):
     checks = [(n, expr, v) for n, expr, v in (
         ("role", "CURRENT_ROLE()", role), ("warehouse", "CURRENT_WAREHOUSE()", warehouse),
         ("user", "CURRENT_USER()", user)) if v]
+    database = env.get("SNOWFLAKE_DEV_DATABASE", "").strip()
+    if check_database:
+        if not _DB_RE.fullmatch(database):
+            raise ConfigError("SNOWFLAKE_DEV_DATABASE is missing or not a plain identifier")
+        checks.append(("database", "CURRENT_DATABASE()", database))
     names = [name for name, _, _ in checks]
     body = {
         "statement": "SELECT 1, CURRENT_VERSION(), " + ", ".join(
@@ -155,6 +183,8 @@ def run_live(env, post=None):
         "bindings": {str(i): {"type": "TEXT", "value": v}
                      for i, (_, _, v) in enumerate(checks, 1)},
     }
+    if check_database:
+        body["database"] = database
     if role:
         body["role"] = role
     if warehouse:
@@ -181,11 +211,14 @@ def run_live(env, post=None):
         if 300 <= resp.status_code < 400:
             return [f"live: FAIL http={resp.status_code} redirect refused"], False
         try:
-            code = str(resp.json().get("code", "unknown"))
+            payload = resp.json()
+            code = str(payload.get("code", "unknown"))
+            message = str(payload.get("message", ""))
         except (ValueError, AttributeError):
-            code = "unparsed"
+            code, message = "unparsed", ""
         code = code if re.fullmatch(r"\d{1,8}|unknown|unparsed", code) else "unparsed"
-        return [f"live: FAIL http={resp.status_code} snowflake_code={code}", *_hint(resp.status_code, code)], False
+        return [f"live: FAIL http={resp.status_code} snowflake_code={code}",
+                *_hint(resp.status_code, code, message)], False
     return _validate_row(resp, names)
 
 
@@ -208,13 +241,31 @@ def _validate_row(resp, names):
     bad = [n for n, f in zip(names, flags) if f != "true"]
     if bad:
         return [f"live: FAIL session does not match env for: {', '.join(bad)}"], False
-    return (["live: PASS SELECT 1 (auth smoke only; no object or privilege check)",
+    scope = ("database is usable by the role; no other object check" if "database" in names
+             else "auth smoke only; no object or privilege check")
+    return ([f"live: PASS SELECT 1 ({scope})",
              f"server version: {row[1]}"] + [f"{n} matches env: true" for n in names]), True
 
 
-def _hint(status, code):
+_MESSAGE_HINTS = (
+    ("not granted to this user", "hint: the configured role is not granted to this user"),
+    ("role", "does not exist or not authorized",
+     "hint: the configured role does not exist or this user cannot use it"),
+    ("warehouse", "does not exist or not authorized",
+     "hint: the configured warehouse does not exist or the role cannot use it"),
+    ("database", "does not exist or not authorized",
+     "hint: the database does not exist or the role has no USAGE on it"),
+)
+
+
+def _hint(status, code, message=""):
+    """Fixed hints only; the server message is matched, never echoed."""
     if code == "390144" or status == 401:
         return ["hint: JWT rejected - key not registered for this user, wrong account/user, or clock skew"]
+    text = message.lower()
+    for *needles, hint in _MESSAGE_HINTS:
+        if all(n in text for n in needles):
+            return [hint]
     return []
 
 
@@ -225,9 +276,9 @@ def main(argv, env=os.environ):
     cfg, ok = check_env(env)
     lines += cfg
     code = 0 if ok else 2
-    if ok and "--live" in argv:
+    if ok and ("--live" in argv or "--check-database" in argv):
         try:
-            live, ok = run_live(env)
+            live, ok = run_live(env, check_database="--check-database" in argv)
         except ConfigError as exc:
             live, ok = [f"live: FAIL config - {exc}"], False
         lines += live
