@@ -19,7 +19,7 @@ Headless key-pair (JWT) auth from environment variables. This is **not** `extern
 | `SNOWFLAKE_ACCOUNT` | required | Account identifier, e.g. `<org>-<account>` (or a locator). Must be the account that actually holds the data you need; dev and prod accounts are separate. |
 | `SNOWFLAKE_USER` | required | Snowflake login name (often an email). |
 | `SNOWFLAKE_PRIVATE_KEY_B64_DER` | key (option A) | Single-line base64 of the raw **unencrypted PKCS8 DER** bytes (not PEM text). Survives secret UIs that strip newlines. |
-| `SNOWFLAKE_PRIVATE_KEY_PEM` | key (option B) | **Unencrypted PKCS8 PEM** (`-----BEGIN PRIVATE KEY-----`) with real line breaks. |
+| `SNOWFLAKE_PRIVATE_KEY_PEM` | key (option B) | **Unencrypted PKCS8 PEM** (header line reads `BEGIN PRIVATE KEY`, not `BEGIN ENCRYPTED PRIVATE KEY` or `BEGIN RSA PRIVATE KEY`) with real line breaks. |
 | `SNOWFLAKE_ROLE` | optional | Role used for the session. A key-pair credential may be allowed fewer roles than your interactive SSO login. |
 | `SNOWFLAKE_WAREHOUSE` | optional | Warehouse for the session. |
 | `SNOWFLAKE_DEV_DATABASE` | optional | Fallback database name for apps; not part of the connection itself. |
