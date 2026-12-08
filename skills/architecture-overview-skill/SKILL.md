@@ -1,6 +1,6 @@
 ---
-name: architecture-diagram
-description: when creating an architecture diagram
+name: architecture-overview-skill
+description: when creating an architecture overview
 ---
 
 # pr-architecture-mapper — skill
