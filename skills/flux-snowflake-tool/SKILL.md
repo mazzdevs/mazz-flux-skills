@@ -1,5 +1,5 @@
 ---
-name: flux-snowflake-env
+name: flux-snowflake-tool
 description: Verify, query and load mock data into Snowflake headlessly from the SNOWFLAKE_* environment variables that Flux/VAPE instances inject (SNOWFLAKE_ACCOUNT, SNOWFLAKE_USER, SNOWFLAKE_ROLE, SNOWFLAKE_WAREHOUSE, SNOWFLAKE_PRIVATE_KEY_PEM or SNOWFLAKE_PRIVATE_KEY_B64_DER) using the Rust flux-snowflake-tool. Use when a Flux/VAPE instance needs to confirm its Snowflake env vars, key format or role/warehouse wiring, run read-only queries, list objects, or load mock data, or when app queries come back empty after auth works. Not for browser SSO or the Guardian OAuth Snowflake MCP tool.
 ---
 
