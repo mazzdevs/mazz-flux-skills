@@ -1,6 +1,6 @@
 ---
 name: final-review-bot
-description: Run final-review-bot on the active PR or related PR set in this Flux instance. Use when the user says "flux, run the final-review-bot", "run final-review-bot", or asks for a final ADR-0002 LaunchDarkly/E2E evidence review. Saves a compact explanation, independent Jev findings, live journal and linked evidence report.
+description: Run final-review-bot on the active PR or related PR set in this Flux instance. Use when the user says "flux, run the final-review-bot", "run final-review-bot", or asks for a final ADR-0002 LaunchDarkly/E2E evidence review. Clones the pinned GitHub repository and builds its Rust CLI with Cargo when this instance has no verified installation. Saves a compact explanation, independent Jev findings, live journal and linked evidence report.
 ---
 
 # Final review of this instance's active PRs
@@ -28,7 +28,11 @@ Require OPEN state and an immutable 40-character head SHA. Keep drafts visibly m
 
 Read access to the workflow's pinned ADR 0002 is required. A permission/auth failure is a blocker, not authorization to find alternate credentials, weaken the rubric or copy private policy text into GitHub. Use managed `gh` authentication. Never print tokens or request that a key be pasted into chat.
 
-## 2. Pinned CLI
+## 2. Pinned CLI — clone and install with Rust
+
+**Do not assume the bot is already installed in this Flux instance.** Installing the Library skill installs instructions, not the executable. On first use, Flux may need to clone `mazzdevs/final-review-bot`, check out the pinned commit and build/install the CLI locally with Rust/Cargo before reviewing any PRs.
+
+The bootstrap below performs that setup: `gh repo clone`, pinned checkout, then `cargo build --release --locked`. It installs the compiled executable into this instance's private cache and runs it by its full path; no global `cargo install` or PATH change is required. Reuse an existing installation only after its source and binary checks pass. A normal run request includes this clone/build setup with existing Rust; do not require the user to clone or compile manually. If Rust/Cargo is missing, ask for permission to install the toolchain before proceeding.
 
 Public source: https://github.com/mazzdevs/final-review-bot
 

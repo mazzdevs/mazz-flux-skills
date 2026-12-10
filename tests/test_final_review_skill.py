@@ -81,7 +81,11 @@ elif name!='rustc':sys.exit(98)
         for required in ['flux, run the final-review-bot', 'list_workspace_repos',
                          '--expect-head', 'OWNER/REPO::relative/path', 'active.lock',
                          'No automatic paid retry', 'not a provider-enforced billing cap',
-                         '`insufficient` / exit 3', 'events.jsonl', 'evidence.md']:
+                         '`insufficient` / exit 3', 'events.jsonl', 'evidence.md',
+                         'Do not assume the bot is already installed in this Flux instance.',
+                         'clone `mazzdevs/final-review-bot`',
+                         '`cargo build --release --locked`',
+                         'do not require the user to clone or compile manually']:
             self.assertIn(required, TEXT)
         self.assertNotIn('insufficient_evidence', TEXT)
         self.assertEqual(len(PIN), 40)
@@ -95,7 +99,9 @@ elif name!='rustc':sys.exit(98)
             result = self.run_setup()
             self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(len(self.calls('gh')), 1)
+        self.assertEqual(self.calls('gh')[0]['args'][:3], ['repo', 'clone', 'mazzdevs/final-review-bot'])
         self.assertEqual(len(self.calls('cargo')), 1)
+        self.assertEqual(self.calls('cargo')[0]['args'], ['build', '--release', '--locked', '--manifest-path', str(self.cache / 'source/Cargo.toml')])
         self.assertEqual(len(self.calls('binary')), 2)
         self.assertEqual(self.cache.stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.cache / 'binary.sha256').stat().st_mode & 0o777, 0o600)
