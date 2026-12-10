@@ -39,14 +39,37 @@ Even benign prose such as `"Token lifetime: 1 hour"` or `"Auth key: unchanged"` 
 
 ## 3. Path A — `eng-gtm` Feature Bundle & PR Body (`eng-gtm-judge`)
 
-Use the `flagctl-eng-gtm` skill when running `flagctl` CLI commands; apply every rule below so `eng-gtm-judge` reports `error: 0, warning: 0, info: 0`, `gate.failed: false`, and `readiness: "no_findings"`.
+Use the `flagctl-eng-gtm` skill when running `flagctl` CLI commands; follow the reproducible pre-flight and 4-gate verification workflow below so `reconciler validate`, `docs-lint`, `govern audit`, and `eng-gtm-judge` pass cleanly on the first review.
 
-### 3.1 Folder & YAML Hygiene (`features/<squad>/<slug>/`)
+### 3.0 Reproducible Pre-Flight Playbook (Run Before Writing Any File)
+
+1. **Verify `main` deployment status of every consuming PR:**
+   ```bash
+   sha=$(gh pr view <pr> -R GetDutchie/<repo> --json mergeCommit --jq '.mergeCommit.oid')
+   gh api "repos/GetDutchie/<repo>/compare/main...$sha" --jq '.status'
+   ```
+   - `"behind"` or `"identical"` means the commit is already deployed on `main` (eligible for a fixed `start_at`).
+   - `"ahead"` means merged to `develop` but **not** yet on `main` — declare `release_gate` + `start_after_main` (or hold rollout) so production never evaluates `true` before consuming code ships.
+2. **Verify exact LaunchDarkly context attributes & JSON types across every consumer:**
+   Read the SDK context builders in every backend and frontend repo that evaluates the flag (for example `LaunchDarklyClient.cs` in `leaflogix`, `src/root.tsx` in `back-office`, `AppComponent.tsx` in `dutchie-pos`):
+   - Confirm whether browser/mobile SDKs evaluate the flag (`client_side: true` / `mobile_key: true`).
+   - **POS single-location canary trap (`region_location` vs `location` / `all_of`):**
+     - `kind: location` compiles to Ecomm `dispensary.key` (string), **not** POS `locId`.
+     - `kind: all_of` with `attribute: locId` serializes `values: ["2040"]` as a **string**, which **never matches** the numeric `locId: 2040` sent by `leaflogix` (`LdValue.Of(int)`), `back-office`, and `dutchie-pos`.
+     - Always use `kind: region_location` with `location_pairs: [{ region: <region>, location_id: <int> }]` for POS store canaries so `reconciler` compiles `user.region in ["<region>"]` **AND** numeric `user.locId in [<int>]`. For POS LSP pilots, use `kind: region_lsp` with `pairs: [{ region: <region>, lsp_id: <int> }]`.
+3. **Look up verified GMV share in `eng-gtm/governance/` (never guess):**
+   Check `governance/pos_servers.yaml` for the latest `snapshot_date`, then read `gmv_share_upper_bound_bp` from `governance/pos_location_shares/<date>.yaml` (for `region_location`; `1 bp = 0.01%` of retail GMV) or `governance/pos_servers/<date>.yaml` (for `region` / `pos_region_gmv`). If not in the catalog, explicitly write `GMV share unknown`.
+4. **Select live `OK` production Datadog monitors:**
+   Cross-reference `eng-gtm/docs/datadog-monitor-snapshot.json` (for example `llx/prod/webapi/*` and squad folders) with `datadog_get-monitor` / `datadog_get-monitors` and confirm `overallState === "OK"` on the target production service.
+5. **Ask one grouped `ask_user_question` call** for all non-inferable decisions: exact flag(s) in scope, local-draft-first vs direct PR creation, rollout stage shape (canary-only vs canary + progressive ramp), and UTC `start_at` (`>= 24h` ahead of approval/merge inside a `Change Normal` window).
+
+### 3.1 Folder, Privacy & YAML Hygiene (`features/<squad>/<slug>/`)
 
 - **Staffed squad only:** `pricing`, `pos-inventory`, `retail-payments`, `traceability`, `ecomm`, `reports`, `loyalty`, `brands`, `pos-platform`, `flux`, `dbre` (never legacy `pos-register` or `_archive`). Folder `<squad>` must match `feature.yaml` `squad` (`project: vape` lives under `features/flux/` and requires `launchdarkly_team`).
 - **Slug:** `3–64` lowercase alphanumeric/hyphens. When running `flagctl new` on a key ending in `.rollout`, pass `--slug <descriptive-slug>` so the directory is not named `rollout`.
+- **Target & customer privacy (`docs/enablement-schedule-tables.md`):** Keep dispensary/customer names and targeting identifiers (`region`, `location_id`, `lsp_id`) **strictly inside `flag.yaml`** (and omit store names from `location_pairs[].title` when customer anonymity is desired). Never repeat customer names or target IDs in `feature.yaml`, `help.md`, `release-notes.md`, or the PR body schedule table.
 - **Allowed files only:** `feature.yaml`, `flag.yaml`, `help.md`, `release-notes.md` (optional `monitor.yaml`, `README.md`).
-- **Strict YAML:** Single plain mapping per file; no duplicate keys, anchors/aliases (`&`/`*`), merge keys (`<<`), or `!!` tags. Quote strings that look like numbers or booleans (`"1234"`). Put `# comments` **above** keys, never inside `>` or `|` block scalars.
+- **Strict YAML:** Single plain mapping per file; no duplicate keys, anchors/aliases (`&`/`*`), merge keys (`<<`), or `!!` tags. Quote strings that look like numbers or booleans (`"1234"`), except integer fields like `location_id` / `lsp_id` which must be bare positive integers. Put `# comments` **above** keys, never inside `>` or `|` block scalars.
 
 ### 3.2 `feature.yaml` Checklist (Zero Warnings + Succinct Pass)
 
@@ -56,7 +79,7 @@ Use the `flagctl-eng-gtm` skill when running `flagctl` CLI commands; apply every
 - Populate `docs:` from verified application PR evidence (cited in `# evidence: ...` YAML comments above keys) so `feature.docs-missing` / `feature.docs-field-missing` do not warn:
   - `product`: `"pos"` or `"ecommerce"` (exact).
   - `area`: UI product area string.
-  - `audience_roles`: **1–3 exact verbatim strings** copied from `featureDocsAudienceRoles` in `pkg/reconciler/feature_docs.go` (for example `"Budtender (Sales Associate)"`, `"Dispensary Manager / General Manager"`, `"Inventory Specialist"`). Never paraphrase.
+  - `audience_roles`: **1–3 exact verbatim strings** copied from `featureDocsAudienceRoles` in `pkg/reconciler/feature_docs.go` (for example `"Budtender (Sales Associate)"`, `"Dispensary Manager / General Manager"`, `"Marketing Director / Manager"`). Note the exact key name is `audience_roles` in `feature.yaml` (`audience` is only used in `help.md` front matter). Never paraphrase.
   - `permissions`, `ui_path`: single strings verified from changed code; `limits`: list of strings; `customer_summary`: one plain-language sentence.
   - **Unknowns rule:** Never guess. If any `docs:` field cannot be verified, **omit that field** AND leave `# CLARIFICATION NEEDED: <question>` where it would go.
 
@@ -68,17 +91,18 @@ Use the `flagctl-eng-gtm` skill when running `flagctl` CLI commands; apply every
 - **Production rollout stages:**
   - `stage`: lowercase letters, digits, hyphens (`pilot`, `ramp`).
   - Timing: future RFC3339 `start_at` (past timestamps warn `flag.start-at-past` and catch up immediately), or `release_gate` + `start_after_main` with strictly increasing `after_anchor` (`0h` on stage 1). Never use `on_merge` when `prerequisites` are set.
-  - Each stage sets **either** `targets` (non-empty string-quoted `values`, or `region_lsp` `pairs`) **or** `progressive`, never both.
+  - Each stage sets **either** `targets` (non-empty string-quoted `values`, `region_lsp` `pairs`, or `region_location` `location_pairs`) **or** `progressive`, never both.
   - `progressive`: `step_duration_hours > 0`, strictly increasing `steps` ending at `100`, and an explicit `calendar`. Use `calendar: change_normal_only` **only** when every production stage is `progressive` with an absolute `start_at`; if paired with a `targets` pilot stage or relative `after:` / `after_anchor:`, set `calendar: any` (avoiding `flag.cno-scope` schema errors). For `strategy: pos_region_gmv`, omit `context_kind` and never use steps in `(80, 100)`.
 
-### 3.4 `help.md` & `release-notes.md` Checklist (`validateDoc` + `docs-lint`)
+### 3.4 `help.md` & `release-notes.md` Checklist (`docs_quality.go` + `docs-lint` = 0 Warnings)
 
 Include drafted `help.md` and `release-notes.md` (`publish_state: draft`) in the initial PR even on a dark create (rollouts reaching `>= 10%` require ready docs or a single-line `docs_exempt`).
 
-- Optional YAML front matter (`---`): `audience` drawn from `[admin, budtender, gtm, inventory-manager, operator, shopper, support]`, valid `product_area`, `publish_state: draft`.
-- **`help.md` must include:** (1) `>= 12` words explaining what changed (`adds`/`allows`/`can`/`enables`/`new`/`now`), (2) an explicit operator/customer audience noun (`budtenders`, `dispensary managers`, `operators`, `administrators`, `customers`), (3) numbered (`1. ...`) or imperative steps (`- Open ...`), and (4) a `## Permissions and Limitations` (or `Troubleshooting` / `FAQ`) heading with `>= 5` words underneath.
-- **`release-notes.md` must include:** (1) `>= 12` words explaining what changed for operators, and (2) explicit rollout timing (`YYYY-MM-DD`, month + day, rollout `%`, or `pilot`/`canary`/`GA`).
-- **Zero internal jargon in both files (`docs.jargon`):** No Jira keys (`PROJ-1234`), Slack channels (`#...-squad`), `LaunchDarkly`, `PagerDuty`, `on-call`, or `atlassian.net` URLs.
+- Optional YAML front matter (`---`): `audience` drawn from `[admin, budtender, gtm, inventory-manager, operator, shopper, support]`, valid `product_area`, `publish_state: draft` (and `classification`, `product`, `area`, `jira_keys: [PROJ-1234]` in `release-notes.md` front matter).
+- **Product naming (`backoffice-name` rule in `docs-lint`):** Always write **`Dutchie Backoffice`** — never `"Back Office"` or `"back-office"` — anywhere in `help.md` or `release-notes.md`.
+- **`help.md` must include:** (1) `>= 12` words explaining what changed (`adds`/`allows`/`can`/`enables`/`new`/`now`), (2) an explicit operator/customer audience noun (`budtenders`, `dispensary managers`, `operators`, `administrators`, `customers`), (3) **`## Before you begin` (or `## Things to know`) with at least 3 bullets** (`help-before-you-begin` rule in `docs-lint`), (4) numbered (`1. ...`) or imperative steps (`- Open ...`), and (5) `## Limitations`, `## Frequently Asked Questions (FAQ)`, and `## Troubleshooting & Support` with `>= 5` words underneath — **with zero rollout dates, percentages, or `canary`/`pilot` words in `help.md`**.
+- **`release-notes.md` must include:** (1) `>= 12` words explaining what changed for operators, and (2) **explicit rollout timing** (for example `Rolling out starting December 14, 2026.`) — `docs_quality.go` (`docs.timing`) requires timing in `release-notes.md` even though `help.md` omits it.
+- **Zero internal jargon or flag keys in both files (`docs.jargon` + `docs-lint`):** Never write the LaunchDarkly flag key, Jira keys (`PROJ-1234` belongs only in `release-notes.md` YAML front matter), customer names, target IDs, Slack channels (`#...-squad`), `LaunchDarkly`, `PagerDuty`, `on-call`, or `atlassian.net` URLs in doc prose.
 
 ### 3.5 PR Body Structure That Passes Both Governance & `eng-gtm-judge`
 
@@ -125,11 +149,29 @@ Without this change, customer profiles with no email address continue appearing 
 - Watch customer profile latency alert https://app.datadoghq.com/monitors/87654321 and disable the flag immediately if either monitor alerts.
 ```
 
-### 3.6 Validate & Self-Judge Before Requesting Review
+### 3.6 Reproducible 4-Gate Local Verification (Run Before Pushing)
 
-1. Schema & reconciler rules (in `eng-gtm` checkout): `bolt build && ./bin/reconciler validate --root .`
-2. Documentation prose lint: `bolt exec go run ./cmd/docs-lint features/<squad>/<slug>/help.md features/<squad>/<slug>/release-notes.md`
-3. Advisory judge: run the `eng-gtm-judge` Flux App (paste mode before opening the PR, or PR ref after pushing) or `flagctl judge --file body.md` / `flagctl lint <flag-key>`. Fix any diagnostic or `< 8/10` check before asking humans to review.
+Build the `eng-gtm` tools in a clean checkout (`bolt exec go build -o bin/reconciler ./cmd/reconciler && bolt exec go build -o bin/docs-lint ./cmd/docs-lint`) and run all four gates locally:
+
+1. **Gate 1 — Manifest & schema validation (`0` errors, `0` warnings on your feature):**
+   ```bash
+   ./bin/reconciler validate --root .
+   ./bin/reconciler govern route <flag-key>
+   ```
+2. **Gate 2 — Operator documentation lint (`0 warning(s)`):**
+   ```bash
+   ./bin/docs-lint features/<squad>/<slug>/help.md features/<squad>/<slug>/release-notes.md
+   ```
+3. **Gate 3 — Governance audit on the committed branch + PR body file:**
+   ```bash
+   git diff --check
+   ./bin/reconciler govern audit \
+     -root . -base-ref origin/main -head-ref HEAD -allow-base \
+     -author <gh-login> -pr-body-file <pr-body.md> -request-reviews=false
+   ```
+   Confirm `Mutation Class: forward`, `Active Governance Posture: Change Normal` at every scheduled stage timestamp, `Risk Assessment: PASS`, and `Docs Readiness: PASS` (local `UNVERIFIABLE` solely due to missing `GOVERNANCE_TOKEN` team-membership lookup is expected outside CI).
+4. **Gate 4 — Advisory judge (`eng-gtm-judge` / `flagctl judge`):**
+   Run `eng-gtm-judge` (`diagnose` + `planChecks` or the Flux App) / `flagctl judge --file <pr-body.md>` and confirm `warning: 0`, `info: 0`, `risk.state === "checked"`, and all 10 advisory checks (`succinct`, `risk_of_inaction`, `monitoring`) in `state: "run"` with **zero score caps** (`cap === undefined`, `notes: []`). Note any schema-pin lag if `eng-gtm` HEAD uses a newer target kind (such as `region_location`) than the judge's pinned commit. Clean any untracked build outputs if needed, then push `pida/<slug>` and open the PR with `gh pr create --body-file <pr-body.md>`.
 
 ---
 
