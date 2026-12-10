@@ -1,0 +1,159 @@
+---
+name: final-review-bot
+description: Run final-review-bot on the active PR or related PR set in this Flux instance. Use when the user says "flux, run the final-review-bot", "run final-review-bot", or asks for a final ADR-0002 LaunchDarkly/E2E evidence review. Saves a compact explanation, independent Jev findings, live journal and linked evidence report.
+---
+
+# Final review of this instance's active PRs
+
+Run one source-grounded review of the **verified active PR set**, not every open PR owned by the user. Produce inspectable private artifacts. This is a source review, **not test execution or merge approval**.
+
+An explicit **run** request authorizes one live invocation under the cost policy below, after unpaid planning. Authoring/installing this skill, asking about it, or requesting a plan/dry run does **not** authorize paid generation. Do not perform a live smoke test during installation.
+
+## 1. Establish scope and model
+
+1. Start with PR URLs explicitly associated with the **current task** in the available conversation/task metadata. Do not treat every historical URL as active. Never mine session files, private chat databases, other instances or an account-wide PR search.
+2. Call Flux's `list_workspace_repos` tool for this instance (Pida: `vape_list_workspace_repos`). It reports actual paths, branches and candidate PRs. Its PR metadata can be cached: verify the selected candidates through `gh`. Repository presence, dirtiness, a feature branch or an OPEN PR alone does not prove current-task membership. Exclude unrelated tooling/state/research checkouts and old merged/closed work.
+3. If the current working directory is a checkout, verify its git root, remote and branch; use its associated PR as a candidate, not a workspace-root assumption. Include task-explicit nested worktrees that the top-level listing missed, after `git -C <path> rev-parse --show-toplevel` verification. Do not recursively scan the whole HOME directory.
+4. For each selected canonical PR, verify fresh metadata:
+
+```bash
+gh pr view <NUMBER> -R <OWNER/REPO> \
+  --json url,state,isDraft,headRefOid,headRefName,baseRefName,headRepository,headRepositoryOwner
+```
+
+Require OPEN state and an immutable 40-character head SHA. Keep drafts visibly marked; they are not approved. For a branch-associated candidate, confirm the remote/fork association and head, not just a matching branch name. Stop for a missing or ambiguous association. Compare local HEAD/status with the PR: **uncommitted/unpushed work is excluded**. Ask whether to review the pushed snapshot if that differs from the user's apparent intent; never push it as part of this skill.
+
+5. Briefly show `repo#number · head · draft status · why in scope`. If the current task does not determine the set, ask **one selection question** before proceeding. No candidates means report that no verified active PR was found, not a successful review.
+6. Preserve an explicitly selected OpenRouter explanation model. Otherwise use `FINAL_REVIEW_MODEL`, then `PI_MODEL` only when `PI_PROVIDER=openrouter`. If none resolves to an explicit OpenRouter `provider/model` ID, ask which model to use. Do not translate native-provider model IDs, silently choose a cheaper model or change providers. Jev remains `typesafe/jev-router` in the bundled workflow.
+
+Read access to the workflow's pinned ADR 0002 is required. A permission/auth failure is a blocker, not authorization to find alternate credentials, weaken the rubric or copy private policy text into GitHub. Use managed `gh` authentication. Never print tokens or request that a key be pasted into chat.
+
+## 2. Pinned CLI
+
+Public source: https://github.com/mazzdevs/final-review-bot
+
+**Pinned implementation: `54b18794affade0b60ccd64f14567f65b9edef5d`.** This source is available on PR #1; do not assume it is merged, released or on `main`. Its GitHub CI run `48611281917` passed. Do not follow `latest`, switch pins or trust a global binary just because `--version` matches.
+
+Use existing Rust 1.89+, `gh`, Git, `curl`, GNU `timeout` and `sha256sum`. No new crates beyond the pinned Cargo.lock, toolchain installs, dependencies or global installation. If prerequisites are missing, ask rather than installing them. Use the instance's existing Rust/Bolt environment if available.
+
+The following is a **single standalone Bash invocation**, not a function to call inside `if`/`||` (which can suppress `errexit`). A fresh private cache is built from verified source with credentials removed from the build environment. An unexpected, dirty, partial, busy or hash-mismatched cache stops; do not reset/delete it automatically.
+
+```bash
+set -euo pipefail
+umask 077
+BOT_COMMIT=54b18794affade0b60ccd64f14567f65b9edef5d
+CACHE="$HOME/.cache/final-review-bot/$BOT_COMMIT"
+SOURCE="$CACHE/source"
+FRB="$CACHE/build/release/final-review-bot"
+for tool in gh git cargo rustc curl timeout sha256sum; do command -v "$tool" >/dev/null; done
+for path in "$HOME/.cache" "$HOME/.cache/final-review-bot" "$CACHE" "$SOURCE" "$CACHE/build" "$CACHE/build/release"; do test ! -L "$path"; done
+mkdir -p "$CACHE"
+chmod 700 "$HOME/.cache/final-review-bot" "$CACHE"
+SETUP_LOCK="$CACHE/setup.lock"
+mkdir "$SETUP_LOCK"
+trap 'rmdir "$SETUP_LOCK"' EXIT
+test ! -L "$SOURCE"
+if test ! -e "$SOURCE"; then
+  gh repo clone mazzdevs/final-review-bot "$SOURCE" -- --no-checkout --quiet >&2
+  git -C "$SOURCE" fetch --no-tags origin "$BOT_COMMIT" >&2
+  git -C "$SOURCE" checkout --detach "$BOT_COMMIT" >&2
+fi
+ORIGIN=$(git -C "$SOURCE" remote get-url origin)
+case "$ORIGIN" in
+  https://github.com/mazzdevs/final-review-bot|https://github.com/mazzdevs/final-review-bot.git) ;;
+  *) printf '%s\n' 'Unexpected source remote; stopping.' >&2; exit 1 ;;
+esac
+HEAD=$(git -C "$SOURCE" rev-parse --verify HEAD)
+test "$HEAD" = "$BOT_COMMIT"
+STATUS=$(git -C "$SOURCE" status --porcelain --untracked-files=all)
+test -z "$STATUS"
+test ! -L "$FRB"
+test ! -L "$CACHE/binary.sha256"
+if test -e "$FRB" || test -e "$CACHE/binary.sha256"; then
+  test -x "$FRB" && test -f "$CACHE/binary.sha256"
+  EXPECTED=$(<"$CACHE/binary.sha256")
+  [[ "$EXPECTED" =~ ^[0-9a-f]{64}$ ]]
+  ACTUAL=$(sha256sum "$FRB")
+  test "${ACTUAL%% *}" = "$EXPECTED"
+else
+  test ! -e "$CACHE/build"
+  env -i HOME="$HOME" PATH="$PATH" \
+    RUSTC="${RUSTC:-$(command -v rustc)}" \
+    RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}" \
+    CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" \
+    CARGO_TARGET_DIR="$CACHE/build" \
+    cargo build --release --locked --manifest-path "$SOURCE/Cargo.toml" >&2
+  test -x "$FRB" && test ! -L "$FRB"
+  ACTUAL=$(sha256sum "$FRB")
+  printf '%s\n' "${ACTUAL%% *}" > "$CACHE/binary.sha256"
+fi
+printf 'Verified CLI: %s\n' "$FRB"
+"$FRB" --help
+rmdir "$SETUP_LOCK"
+trap - EXIT
+```
+
+Shell state does **not** persist between tool calls. Re-execute this exact setup block at the start of each shell that plans or reviews; a valid cache is checked without rebuilding. Keep the verified binary path, argument array and run-parent path in that same shell. A failed status command is not a clean tree. Do not rely on an old `FRB` variable after failed setup. Cached hashes detect accidental changes, not a hostile same-user/root process; this is not a sandbox.
+
+## 3. Unpaid plan for the complete set
+
+Use the bundled schema-v2 workflow: one explanation, then one Jev call, `--max-calls 2`, `--budget-usd 0.49`. Do not use evaluation fixtures, expected verdicts, score labels or named historical ADR examples as model inputs.
+
+Inspect selected **pinned source** to identify relevant unchanged browser fixtures, LD injection helpers, shared form/dirty/Save/navigation behavior and legacy-OFF tests. Add necessary complete files with repeated `--context-path 'OWNER/REPO::relative/path'`. Unscoped paths apply to every repo. Do not silently omit required context to fit the price limit, include credential files or execute the reviewed code/tests. Missing supplied evidence is not repository-wide absence.
+
+Create a private run parent beneath `$HOME/.local/state/final-review-bot/runs/` (0700 directories, 0600 files). For example, use `mktemp -d` **for the parent**, then let the CLI create its nonexistent `plan` and `review` child directories. Save selected canonical URLs/heads, model, workflow hash and context choices as private `selection.json`.
+
+Construct an argument array, never an evaluated command string. One `--expect-head` per `--pr`, in the same order. Example shape, replacing placeholders from verified metadata:
+
+```bash
+ARGS=(run --pr 'example-org/frontend#123' --expect-head '<40-CHAR-HEAD>'
+  --pr 'example-org/backend#456' --expect-head '<40-CHAR-HEAD>'
+  --context-path 'example-org/frontend::e2e/fixtures/flags.ts'
+  --summary-model '<PROVIDER/MODEL>' --budget-usd 0.49 --max-calls 2)
+```
+
+After same-shell CLI verification, run the unpaid plan with the model key removed:
+
+```bash
+env -u OPENROUTER_API_KEY timeout --kill-after=10s 1200s \
+  "${FRB:?verify the pinned CLI in this shell}" "${ARGS[@]}" \
+  --dry-run --out-dir "${RUN_PARENT:?}/plan"
+```
+
+Inspect `plan/report.json` and `plan/cost-plan.json`: require `planned`, zero model calls, two planned calls and admitted estimated total **≤$0.49 for the whole selected PR set**. This is not a verdict or semantic validation. Add an input fingerprint to `selection.json`: hashes of the complete saved `plan/evidence.json`, workflow and rubric provenance, plus bot pin and model. Include base/merge-base revisions and context content, not only PR heads; retargeting or changed base/source inputs invalidate report reuse.
+
+State the model, PR heads, planned call count, estimate and warning before dispatch: **Jev routing prices are unknown; planning assumes $10/M input +$30/M output plus margin. $0.49 is an estimated admission budget, not a provider-enforced billing cap. Actual charges can exceed it.** If the user requires a hard ceiling, stop. Catalog/auth/head/context/admission failures stop before live dispatch.
+
+Do not silently split the set into several $0.49 runs, shrink essential evidence or substitute a model. If one complete set cannot fit, ask the user to narrow scope or explicitly authorize a different review plan. Keep all attempts and their costs; do not reset counters to evade the budget.
+
+## 4. One live execution, with duplicate protection
+
+Only after a run request, unambiguous selection, successful unpaid admission and a nonblank `OPENROUTER_API_KEY` in instance secrets (check without printing it). If missing, ask the user to configure the instance secret before taking a paid-run lock:
+
+- Check the harness's existing background jobs and this skill's saved run records. If the same PR heads/model/workflow/context set is already running, follow its receipt; do not start another. For an accepted completed report with the same full input fingerprint from the fresh unpaid plan, show it unless the user explicitly requests a fresh rerun. Never reuse a completed grade based on head SHA alone.
+- Atomically acquire a private instance-local `mkdir` lock at `$HOME/.local/state/final-review-bot/active.lock` before paid dispatch. Record the run path, selection and native job receipt there (0600). A failed acquisition means inspect/follow the existing operation, not delete a supposedly stale lock or launch another worker. Never start a second process merely because a watcher timed out.
+- Run the **same verified arguments**, without `--dry-run`, into `$RUN_PARENT/review`. Do not overwrite/reuse the plan directory. The CLI independently rechecks heads and cost admission.
+- Use one bounded native background job for `timeout --kill-after=10s 1200s "$FRB" "${ARGS[@]}" --out-dir "$RUN_PARENT/review"`; retain its receipt and let completion wake the session. Do not add a persistent proc/daemon. A timeout/cancel may be billed.
+- Save progress via `review/events.jsonl`, which is synced during work. Use bounded job tails or `tail -n 30` to inspect; don't dump prompts or raw provider errors into chat. Report the run directory/receipt early.
+- **No automatic paid retry, continuation, fallback judge/model or rerun after a transport/validation failure.** A request-start event with no receipt is potentially billed. Preserve an uncertain-operation lock/record until the process outcome and user's next decision are known. Clear an owned lock only after verified process completion and inspection of report/receipts; never infer completion from a dead watcher alone.
+
+For a source/GitHub failure, follow the instance's managed credential-rotation guidance. Do not look for old tokens or reauthenticate manually. A source retry does not authorize repeating a possibly billed review.
+
+## 5. Read the proof and report honestly
+
+Read `review/report.json`, `review/evidence.md`, `review/explain.md` and the final journal/receipt state. Check actual accepted outcomes, not exit code zero alone:
+
+| State | Report |
+|---|---|
+| `pass` | Accepted Jev result; summarize score, criterion findings and pinned evidence. Not browser execution or merge approval. |
+| `fail` / exit 1 | Completed negative review; report actionable missing/violated criteria. Not a tooling success grade. |
+| `not_applicable` | Explicitly not applicable, **not a compliant positive**. |
+| `planned` | Unpaid plan only; no grade. |
+| `insufficient` / exit 3 | Missing proof; do not infer compliance or repository-wide absence. |
+| operational error / exit 2, timeout, cancelled or incomplete | No accepted final result; report attempt/billing uncertainty. Never green. |
+
+Cover ADR 0002's explicit flag-ON browser evidence, shared/ambient-page pristine/dirty/Save/navigation behavior, legacy flag-OFF coverage and evidence integrity. Explain each changed test's setup, mocked boundaries and actual assertions; static test-title presence alone does not prove this was done well or that a test ran.
+
+The evidence report links exact explanation claims to Jev findings and pinned source quotes/line ranges. Exact substring/hash checks establish artifact consistency, **not semantic entailment or executed E2E proof**. Separate observed source, model judgment and missing execution evidence.
+
+Return selected PRs/heads, requested/returned models, accepted outcome/score, concise criterion findings with exact pinned citations, reported actual cost vs estimate, unpriced attempts, and private paths to `events.jsonl` and `evidence.md`. Preserve raw requests/responses/receipts privately. Never publish private PR source, ADR text, runtime reports or case identifiers to GitHub, Pages or a gist. Do not modify PRs, flags, review threads, source branches, deployments or merge gates.
