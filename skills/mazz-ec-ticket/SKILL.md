@@ -172,6 +172,10 @@ Build the `eng-gtm` tools in a clean checkout (`bolt exec go build -o bin/reconc
    Confirm `Mutation Class: forward`, `Active Governance Posture: Change Normal` at every scheduled stage timestamp, `Risk Assessment: PASS`, and `Docs Readiness: PASS` (local `UNVERIFIABLE` solely due to missing `GOVERNANCE_TOKEN` team-membership lookup is expected outside CI).
 4. **Gate 4 — Advisory judge (`eng-gtm-judge` / `flagctl judge`):**
    Run `eng-gtm-judge` (`diagnose` + `planChecks` or the Flux App) / `flagctl judge --file <pr-body.md>` and confirm `warning: 0`, `info: 0`, `risk.state === "checked"`, and all 10 advisory checks (`succinct`, `risk_of_inaction`, `monitoring`) in `state: "run"` with **zero score caps** (`cap === undefined`, `notes: []`). Note any schema-pin lag if `eng-gtm` HEAD uses a newer target kind (such as `region_location`) than the judge's pinned commit. Clean any untracked build outputs if needed, then push `pida/<slug>` and open the PR with `gh pr create --body-file <pr-body.md>`.
+5. **Gate 5 — Post-PR `reconciler plan (dry run)` inspection (critical when adopting a pre-existing LaunchDarkly flag):**
+   After opening the PR, inspect the `reconciler plan (dry run)` CI comment (`gh api repos/GetDutchie/eng-gtm/issues/<pr>/comments`). Flags manually created in the LaunchDarkly UI often default to **`production` Default rule (`fallthrough`) = `true`** while OFF (`on: false`) — which `reconciler plan` flags as:
+   `WARNING - production fallthrough of <flag> currently serves true while the flag is OFF; when scheduled stage "<stage>" turns it on at <timestamp>, every context not matching a rule will receive the feature. Set the flag's on-variation to false in LaunchDarkly (flag Defaults) before then`
+   Always surface this warning prominently to the user so the production Default rule (`When targeting is ON, serve`) is set to `false` **while the flag is still OFF and before the PR merges / before `start_at`**.
 
 ---
 
