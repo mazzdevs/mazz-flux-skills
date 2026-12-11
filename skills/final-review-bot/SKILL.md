@@ -1,6 +1,6 @@
 ---
 name: final-review-bot
-description: Run final-review-bot on the active PR or related PR set in this Flux instance. Use when the user says "flux, run the final-review-bot", "run final-review-bot", or asks for a final ADR-0002 LaunchDarkly/E2E evidence review. Clones the pinned GitHub repository and builds its Rust CLI with Cargo when this instance has no verified installation. Saves a compact explanation, independent Jev findings, live journal and linked evidence report.
+description: Run final-review-bot on the active PR or related PR set in this Flux instance. Use when the user says "flux, run the final-review-bot", "run final-review-bot", asks for a final ADR-0002 LaunchDarkly/E2E evidence review, or asks to review PRs against an ADR standard (for example the loyalty-marketing-policies standard.json). Clones the pinned GitHub repository and builds its Rust CLI with Cargo when this instance has no verified installation. Saves a compact explanation, independent Jev findings, live journal and linked evidence report.
 ---
 
 # Final review of this instance's active PRs
@@ -26,7 +26,7 @@ Require OPEN state and an immutable 40-character head SHA. Keep drafts visibly m
 5. Briefly show `repo#number · head · draft status · why in scope`. If the current task does not determine the set, ask **one selection question** before proceeding. No candidates means report that no verified active PR was found, not a successful review.
 6. Preserve an explicitly selected OpenRouter explanation model. Otherwise use `FINAL_REVIEW_MODEL`, then `PI_MODEL` only when `PI_PROVIDER=openrouter`. If none resolves to an explicit OpenRouter `provider/model` ID, ask which model to use. Do not translate native-provider model IDs, silently choose a cheaper model or change providers. Jev remains `typesafe/jev-router` in the bundled workflow.
 
-Read access to the workflow's pinned ADR 0002 is required. A permission/auth failure is a blocker, not authorization to find alternate credentials, weaken the rubric or copy private policy text into GitHub. Use managed `gh` authentication. Never print tokens or request that a key be pasted into chat.
+The default workflow needs read access to its pinned ADR 0002; the ADR-standard mode (section 3a) instead needs a local standard JSON and no private rubric fetch. A permission/auth failure is a blocker, not authorization to find alternate credentials, weaken the rubric or copy private policy text into GitHub. Use managed `gh` authentication. Never print tokens or request that a key be pasted into chat.
 
 ## 2. Pinned CLI — clone and install with Rust
 
@@ -36,16 +36,16 @@ The bootstrap below performs that setup: `gh repo clone`, pinned checkout, then 
 
 Public source: https://github.com/mazzdevs/final-review-bot
 
-**Pinned implementation: `54b18794affade0b60ccd64f14567f65b9edef5d`.** This source is available on PR #1; do not assume it is merged, released or on `main`. Its GitHub CI run `48611281917` passed. Do not follow `latest`, switch pins or trust a global binary just because `--version` matches.
+**Pinned implementation: `f4c072db7086bc8ad5f829545c9ff9bc1012eaea`** (`main`, PR #4: `--standard`, ADR-standard workflow, `--local-dir`, budget up to $1.00). Do not follow `latest`, switch pins or trust a global binary just because `--version` matches.
 
-Use existing Rust 1.89+, `gh`, Git, `curl`, GNU `timeout` and `sha256sum`. No new crates beyond the pinned Cargo.lock, toolchain installs, dependencies or global installation. If prerequisites are missing, ask rather than installing them. Use the instance's existing Rust/Bolt environment if available.
+Use existing Rust 1.89+, `gh`, Git, `curl`, GNU `timeout` and `sha256sum`. No new crates beyond the pinned Cargo.lock, toolchain installs, dependencies or global installation. If prerequisites are missing, ask rather than installing them; for Rust, ask permission, then use user-level rustup (`~/.cargo`, no sudo) and `. ~/.cargo/env` in each shell. Use the instance's existing Rust/Bolt environment if available.
 
 The following is a **single standalone Bash invocation**, not a function to call inside `if`/`||` (which can suppress `errexit`). A fresh private cache is built from verified source with credentials removed from the build environment. An unexpected, dirty, partial, busy or hash-mismatched cache stops; do not reset/delete it automatically.
 
 ```bash
 set -euo pipefail
 umask 077
-BOT_COMMIT=54b18794affade0b60ccd64f14567f65b9edef5d
+BOT_COMMIT=f4c072db7086bc8ad5f829545c9ff9bc1012eaea
 CACHE="$HOME/.cache/final-review-bot/$BOT_COMMIT"
 SOURCE="$CACHE/source"
 FRB="$CACHE/build/release/final-review-bot"
@@ -130,6 +130,16 @@ State the model, PR heads, planned call count, estimate and warning before dispa
 
 Do not silently split the set into several $0.49 runs, shrink essential evidence or substitute a model. If one complete set cannot fit, ask the user to narrow scope or explicitly authorize a different review plan. Keep all attempts and their costs; do not reset counters to evade the budget.
 
+## 3a. ADR-standard mode (review against a policy repository)
+
+Use when the user names a policy repository as the standard, such as `GetDutchie/loyalty-marketing-policies`. One explanation, then one Jev call that rates the PR set against **every** ADR in the standard.
+
+- Check out the policy repository (the branch the user names, else `main`) and pass `--standard <checkout>/standards/adrs.json`; the bot does not fetch it. If the user wants an unmerged ADR judged, use that branch and say so. Regenerate with `python3 standards/build_standard.py` when ADRs changed and confirm the JSON lists the expected ADR IDs.
+- Use `--workflow <source>/workflows/adr-standard.json`, `--budget-usd 1.00` (the workflow reserves about $0.7 to $0.85 under the assumed Jev price; actual cost was about $0.12 in a measured run) and `--max-calls 2`. `--standard` is rejected with other workflows and with `eval`.
+- Authorize the higher budget with the user before dispatch; the $0.49 default does not fit. Replace $0.49 in the unpaid-plan checks with the budget the user approved.
+- The judge sees the complete diff, PR description and any `--context-path` files. The explanation packet has a hard 120,000-byte cap per run. A large PR set is refused before spending ("split the PR set or choose smaller explicit context"). Do not split or trim it yourself: report which PR exceeds the cap and ask the user to choose.
+- Read `review/adr-ratings.json` for one status per ADR (`pass`, `fail`, `insufficient`, `not_applicable`) with scores 0 to 10. Any failing blocking ADR makes the outcome `fail` (exit 1). The PR description is an author claim, not proof of behavior.
+
 ## 4. One live execution, with duplicate protection
 
 Only after a run request, unambiguous selection, successful unpaid admission and a nonblank `OPENROUTER_API_KEY` in instance secrets (check without printing it). If missing, ask the user to configure the instance secret before taking a paid-run lock:
@@ -137,7 +147,7 @@ Only after a run request, unambiguous selection, successful unpaid admission and
 - Check the harness's existing background jobs and this skill's saved run records. If the same PR heads/model/workflow/context set is already running, follow its receipt; do not start another. For an accepted completed report with the same full input fingerprint from the fresh unpaid plan, show it unless the user explicitly requests a fresh rerun. Never reuse a completed grade based on head SHA alone.
 - Atomically acquire a private instance-local `mkdir` lock at `$HOME/.local/state/final-review-bot/active.lock` before paid dispatch. Record the run path, selection and native job receipt there (0600). A failed acquisition means inspect/follow the existing operation, not delete a supposedly stale lock or launch another worker. Never start a second process merely because a watcher timed out.
 - Run the **same verified arguments**, without `--dry-run`, into `$RUN_PARENT/review`. Do not overwrite/reuse the plan directory. The CLI independently rechecks heads and cost admission.
-- Use one bounded native background job for `timeout --kill-after=10s 1200s "$FRB" "${ARGS[@]}" --out-dir "$RUN_PARENT/review"`; retain its receipt and let completion wake the session. Do not add a persistent proc/daemon. A timeout/cancel may be billed.
+- Use one bounded native background job for `timeout --kill-after=10s 590s "$FRB" "${ARGS[@]}" --timeout-seconds 280 --out-dir "$RUN_PARENT/review"` (the job tool caps a job at 600s); retain its receipt and let completion wake the session. Do not add a persistent proc/daemon. A timeout/cancel may be billed.
 - Save progress via `review/events.jsonl`, which is synced during work. Use bounded job tails or `tail -n 30` to inspect; don't dump prompts or raw provider errors into chat. Report the run directory/receipt early.
 - **No automatic paid retry, continuation, fallback judge/model or rerun after a transport/validation failure.** A request-start event with no receipt is potentially billed. Preserve an uncertain-operation lock/record until the process outcome and user's next decision are known. Clear an owned lock only after verified process completion and inspection of report/receipts; never infer completion from a dead watcher alone.
 
@@ -156,7 +166,7 @@ Read `review/report.json`, `review/evidence.md`, `review/explain.md` and the fin
 | `insufficient` / exit 3 | Missing proof; do not infer compliance or repository-wide absence. |
 | operational error / exit 2, timeout, cancelled or incomplete | No accepted final result; report attempt/billing uncertainty. Never green. |
 
-Cover ADR 0002's explicit flag-ON browser evidence, shared/ambient-page pristine/dirty/Save/navigation behavior, legacy flag-OFF coverage and evidence integrity. Explain each changed test's setup, mocked boundaries and actual assertions; static test-title presence alone does not prove this was done well or that a test ran.
+In ADR-standard mode, report `adr-ratings.json` instead: summary counts, each applicable ADR's status, score and reason, and the ADRs judged not applicable (a not-applicable ADR means that rule was not reviewed for this PR). In the default workflow, cover ADR 0002's explicit flag-ON browser evidence, shared/ambient-page pristine/dirty/Save/navigation behavior, legacy flag-OFF coverage and evidence integrity. Explain each changed test's setup, mocked boundaries and actual assertions; static test-title presence alone does not prove this was done well or that a test ran.
 
 The evidence report links exact explanation claims to Jev findings and pinned source quotes/line ranges. Exact substring/hash checks establish artifact consistency, **not semantic entailment or executed E2E proof**. Separate observed source, model judgment and missing execution evidence.
 
