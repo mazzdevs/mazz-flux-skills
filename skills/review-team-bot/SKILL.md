@@ -23,9 +23,9 @@ Confirm each PR's state, draft status, and immutable 40-character head SHA. Unco
 2. Show the selected scope briefly (`repo#number · head · draft status · files/lines`). If scope is ambiguous, ask **one selection question** before proceeding.
 3. Select personas:
    - **Default team** (bundled in `<source>/personas/`):
-     - `correctness` (`openai/gpt-5.4`, `api: chat`) — logic bugs, unsafe casts, stale-state hazards, error handling, behavioral regressions.
-     - `conciseness` (`anthropic/claude-sonnet-4.6`, `api: chat`) — enforces pinned ADRs `0003`, `0004`, and `0005` from `mazzdevs/mazzdevs-swe-preferences`, targeting **over-guarding** (redundant invariants already guaranteed upstream), defensive-test bloat, query-cache patching, and effect-based form syncing.
-   - Pass repeated `--persona <name|path.json>` to pick a subset or add custom persona JSONs, `--personas-dir <dir>` for a custom directory, or `--model` / `--model-for <persona>=<provider/model>` only when explicitly requested. Never silently substitute a cheaper model or drop a blocking persona.
+     - `correctness` (`z-ai/glm-5.4`, `api: chat`) — logic bugs, unsafe casts, stale-state hazards, error handling, behavioral regressions.
+     - `conciseness` (`anthropic/claude-sonnet-5.5`, `api: chat`) — enforces pinned ADRs `0003`, `0004`, and `0005` from `mazzdevs/mazzdevs-swe-preferences`, targeting **over-guarding** (redundant invariants already guaranteed upstream), defensive-test bloat, query-cache patching, and effect-based form syncing.
+   - Prefer fast, high-value OpenRouter models (`google/gemini-3.8-flash`, `z-ai/glm-5.4`, `anthropic/claude-sonnet-5.5`) when adding or overriding personas. Pass repeated `--persona <name|path.json>` to pick a subset or add custom persona JSONs, `--personas-dir <dir>` for a custom directory, or `--model` / `--model-for <persona>=<provider/model>` when requested. Never silently drop a blocking persona.
 
 ## 2. Pinned CLI — clone and build locally with Rust
 
@@ -33,7 +33,7 @@ Confirm each PR's state, draft status, and immutable 40-character head SHA. Unco
 
 Public source: https://github.com/mazzdevs/review-team-bot
 
-**Pinned implementation: `bc82c3273a50c7aa841f78eb9cef1e9993bf0235`** (`main`, PR #1: parallel Rust worker sub-agents, default `correctness` + `conciseness` personas with ADRs `0003`–`0005`, Chat JSON + Decisions API support, deterministic report merge, BYOK `upstream_cost_usd` receipts; CI run `49604918098` passed). Do not follow `latest` or switch pins silently.
+**Pinned implementation: `445455a273c5453588c05628b26270c2fb8e3649`** (`main`, PR #2: parallel Rust worker sub-agents, default `correctness` on `z-ai/glm-5.4` + `conciseness` on `anthropic/claude-sonnet-5.5` with ADRs `0003`–`0005`, Chat JSON + Decisions API support, deterministic report merge, `$4.00` budget ceiling, BYOK `upstream_cost_usd` receipts; CI run `49606787295` passed). Do not follow `latest` or switch pins silently.
 
 Requires existing Rust 1.89+, `gh`, `git`, `curl`, GNU `timeout`, and `sha256sum`. If Rust/Cargo is only inside a Bolt toolchain or `~/.cargo/env`, prepend it to `PATH` in the same shell. If Rust/Cargo is not installed at all, ask permission before installing user-level rustup (`~/.cargo`, no sudo).
 
@@ -42,7 +42,7 @@ Execute this **standalone Bash block** at the start of any shell that plans or r
 ```bash
 set -euo pipefail
 umask 077
-BOT_COMMIT=bc82c3273a50c7aa841f78eb9cef1e9993bf0235
+BOT_COMMIT=445455a273c5453588c05628b26270c2fb8e3649
 CACHE="$HOME/.cache/review-team-bot/$BOT_COMMIT"
 SOURCE="$CACHE/source"
 RTB="$CACHE/build/release/review-team-bot"
@@ -105,7 +105,7 @@ ARGS=(review
   --pr 'owner/repo-a#123'
   --pr 'owner/repo-b#456'
   --personas-dir "$PERSONAS"
-  --budget-usd 0.49
+  --budget-usd 4.00
   --timeout-seconds 180)
 ```
 
@@ -119,7 +119,7 @@ env -u OPENROUTER_API_KEY timeout --kill-after=10s 180s \
 
 Inspect `$RUN_PARENT/dry-run/team-report.json`:
 - Verify every selected persona spawned a dry-run worker (`status: "dry_run"`, `verdict: "DRY_RUN"`), resolved its expected model and pinned ADRs/skills, and fits within `--budget-usd`.
-- Default budget is **`$0.49`** (ceiling **`$1.00`**). If a multi-PR set or large diff estimates between `$0.49` and `$1.00`, confirm the higher `--budget-usd` (up to `$1.00`) before live dispatch unless the user already authorized it. If it exceeds `$1.00` or the 180 KB compact prompt bound, stop and ask the user to narrow scope rather than silently dropping PRs or personas.
+- Default and ceiling budget is **`$4.00`** (use `--budget-usd` to set a tighter limit when desired). If a multi-PR set exceeds `$4.00` or the 180 KB compact prompt bound, stop and ask the user to narrow scope rather than silently dropping PRs or personas.
 - Always note before live dispatch: **the budget is a pre-flight estimated admission limit, not a provider-enforced billing cap.**
 
 ## 4. One live multi-persona execution
