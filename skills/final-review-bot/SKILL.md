@@ -1,6 +1,6 @@
 ---
 name: final-review-bot
-description: Run final-review-bot on the active PR or related PR set in this Flux instance. Use when the user says "flux, run the final-review-bot", "run final-review-bot", asks for a final ADR-0002 LaunchDarkly/E2E evidence review, or asks to review PRs against an ADR standard (for example the loyalty-marketing-policies standard.json). Clones the pinned GitHub repository and builds its Rust CLI with Cargo when this instance has no verified installation. Saves a compact explanation, independent Jev findings, live journal and linked evidence report.
+description: Run final-review-bot on the active PR or related PR set in this Flux instance. Use when the user says "flux, run the final-review-bot", "run final-review-bot", asks for a final ADR-0002 LaunchDarkly/E2E evidence review, or asks to review PRs against an ADR standard (for example GetDutchie/loyalty-marketing-policies standards/adrs.json). Clones the pinned GitHub repository and builds its Rust CLI with Cargo when this instance has no verified installation. Saves a compact explanation, independent Decisions API findings, live journal and linked evidence report.
 ---
 
 # Final review of this instance's active PRs
@@ -21,10 +21,10 @@ gh pr view <NUMBER> -R <OWNER/REPO> \
   --json url,state,isDraft,headRefOid,headRefName,baseRefName,headRepository,headRepositoryOwner
 ```
 
-Require OPEN state and an immutable 40-character head SHA. Keep drafts visibly marked; they are not approved. For a branch-associated candidate, confirm the remote/fork association and head, not just a matching branch name. Stop for a missing or ambiguous association. Compare local HEAD/status with the PR: **uncommitted/unpushed work is excluded**. Ask whether to review the pushed snapshot if that differs from the user's apparent intent; never push it as part of this skill.
+Require OPEN state and an immutable 40-character head SHA. Keep drafts visibly marked; they are not approved. For a branch-associated candidate, confirm the remote/fork association and head, not just a matching branch name. Stop for a missing or ambiguous association. Compare local HEAD/status with the PR: **uncommitted/unpushed work is excluded by default**. Ask whether to review the pushed snapshot—or overlay uncommitted local edits with explicit `--local-dir [OWNER/REPO=]PATH`—if that differs from the user's apparent intent; never push local changes as part of this skill.
 
 5. Briefly show `repo#number · head · draft status · why in scope`. If the current task does not determine the set, ask **one selection question** before proceeding. No candidates means report that no verified active PR was found, not a successful review.
-6. Preserve an explicitly selected OpenRouter explanation model. Otherwise use `FINAL_REVIEW_MODEL`, then `PI_MODEL` only when `PI_PROVIDER=openrouter`. If none resolves to an explicit OpenRouter `provider/model` ID, ask which model to use. Do not translate native-provider model IDs, silently choose a cheaper model or change providers. Jev remains `typesafe/jev-router` in the bundled workflow.
+6. Preserve an explicitly selected OpenRouter explanation model. Otherwise use `FINAL_REVIEW_MODEL`, then `PI_MODEL` only when `PI_PROVIDER=openrouter`. If none resolves to an explicit OpenRouter `provider/model` ID, ask which model to use. Do not translate native-provider model IDs, silently choose a cheaper model or change providers. The bundled workflows grade via OpenRouter's Decisions API (`POST /api/alpha/decisions`) using `google/gemini-decision-1` (drop-in compatible with `typesafe/jev-1.14` when allowlisted); do not silently substitute a judge model.
 
 The default workflow needs read access to its pinned ADR 0002; the ADR-standard mode (section 3a) instead needs a local standard JSON and no private rubric fetch. A permission/auth failure is a blocker, not authorization to find alternate credentials, weaken the rubric or copy private policy text into GitHub. Use managed `gh` authentication. Never print tokens or request that a key be pasted into chat.
 
@@ -36,7 +36,7 @@ The bootstrap below performs that setup: `gh repo clone`, pinned checkout, then 
 
 Public source: https://github.com/mazzdevs/final-review-bot
 
-**Pinned implementation: `f4c072db7086bc8ad5f829545c9ff9bc1012eaea`** (`main`, PR #4: `--standard`, ADR-standard workflow, `--local-dir`, budget up to $1.00). Do not follow `latest`, switch pins or trust a global binary just because `--version` matches.
+**Pinned implementation: `3e25ae2106a4dd073e88d35f67030f9f99e2ef5c`** (`main`, PR #7: OpenRouter Decisions API grading with `google/gemini-decision-1`, `--standard`, `--local-dir`, optional `not_applicable_when`, budget up to $1.00; CI run `48888834238` passed). Do not follow `latest`, switch pins or trust a global binary just because `--version` matches.
 
 Use existing Rust 1.89+, `gh`, Git, `curl`, GNU `timeout` and `sha256sum`. No new crates beyond the pinned Cargo.lock, toolchain installs, dependencies or global installation. If prerequisites are missing, ask rather than installing them; for Rust, ask permission, then use user-level rustup (`~/.cargo`, no sudo) and `. ~/.cargo/env` in each shell. Use the instance's existing Rust/Bolt environment if available.
 
@@ -45,7 +45,7 @@ The following is a **single standalone Bash invocation**, not a function to call
 ```bash
 set -euo pipefail
 umask 077
-BOT_COMMIT=f4c072db7086bc8ad5f829545c9ff9bc1012eaea
+BOT_COMMIT=3e25ae2106a4dd073e88d35f67030f9f99e2ef5c
 CACHE="$HOME/.cache/final-review-bot/$BOT_COMMIT"
 SOURCE="$CACHE/source"
 FRB="$CACHE/build/release/final-review-bot"
@@ -101,7 +101,7 @@ Shell state does **not** persist between tool calls. Re-execute this exact setup
 
 ## 3. Unpaid plan for the complete set
 
-Use the bundled schema-v2 workflow: one explanation, then one Jev call, `--max-calls 2`, `--budget-usd 0.49`. Do not use evaluation fixtures, expected verdicts, score labels or named historical ADR examples as model inputs.
+Use the bundled schema-v2 workflow: one explanation, then one Decisions API judge call, `--max-calls 2`, `--budget-usd 0.49`. Do not use evaluation fixtures, expected verdicts, score labels or named historical ADR examples as model inputs.
 
 Inspect selected **pinned source** to identify relevant unchanged browser fixtures, LD injection helpers, shared form/dirty/Save/navigation behavior and legacy-OFF tests. Add necessary complete files with repeated `--context-path 'OWNER/REPO::relative/path'`. Unscoped paths apply to every repo. Do not silently omit required context to fit the price limit, include credential files or execute the reviewed code/tests. Missing supplied evidence is not repository-wide absence.
 
@@ -126,19 +126,19 @@ env -u OPENROUTER_API_KEY timeout --kill-after=10s 1200s \
 
 Inspect `plan/report.json` and `plan/cost-plan.json`: require `planned`, zero model calls, two planned calls and admitted estimated total **≤$0.49 for the whole selected PR set**. This is not a verdict or semantic validation. Add an input fingerprint to `selection.json`: hashes of the complete saved `plan/evidence.json`, workflow and rubric provenance, plus bot pin and model. Include base/merge-base revisions and context content, not only PR heads; retargeting or changed base/source inputs invalidate report reuse.
 
-State the model, PR heads, planned call count, estimate and warning before dispatch: **Jev routing prices are unknown; planning assumes $10/M input +$30/M output plus margin. $0.49 is an estimated admission budget, not a provider-enforced billing cap. Actual charges can exceed it.** If the user requires a hard ceiling, stop. Catalog/auth/head/context/admission failures stop before live dispatch.
+State the model, PR heads, planned call count, estimate and warning before dispatch: **`$0.49` (or the approved budget) is an estimated admission budget, not a provider-enforced billing cap. Actual charges can exceed it.** Bundled Decisions API models (`google/gemini-decision-1`, `typesafe/jev-1.14`) are priced directly from OpenRouter's Decisions catalog (`$0` output tokens); if `plan/cost-plan.json` marks any call `assumed: true` (for example a custom chat router), also warn that planning fell back to assumed `$10/M` input + `$30/M` output pricing. If the user requires a hard ceiling, stop. Catalog/auth/head/context/admission failures stop before live dispatch.
 
 Do not silently split the set into several $0.49 runs, shrink essential evidence or substitute a model. If one complete set cannot fit, ask the user to narrow scope or explicitly authorize a different review plan. Keep all attempts and their costs; do not reset counters to evade the budget.
 
 ## 3a. ADR-standard mode (review against a policy repository)
 
-Use when the user names a policy repository as the standard, such as `GetDutchie/loyalty-marketing-policies`. One explanation, then one Jev call that rates the PR set against **every** ADR in the standard.
+Use when the user names a policy repository as the standard, such as `GetDutchie/loyalty-marketing-policies`. One explanation, then one Decisions API call that rates the PR set against **every** ADR in the standard in parallel.
 
 - Check out the policy repository (the branch the user names, else `main`) and pass `--standard <checkout>/standards/adrs.json`; the bot does not fetch it. If the user wants an unmerged ADR judged, use that branch and say so. Regenerate with `python3 standards/build_standard.py` when ADRs changed and confirm the JSON lists the expected ADR IDs.
-- Use `--workflow <source>/workflows/adr-standard.json`, `--budget-usd 1.00` (the workflow reserves about $0.7 to $0.85 under the assumed Jev price; actual cost was about $0.12 in a measured run) and `--max-calls 2`. `--standard` is rejected with other workflows and with `eval`.
-- Authorize the higher budget with the user before dispatch; the $0.49 default does not fit. Replace $0.49 in the unpaid-plan checks with the budget the user approved.
+- Use `--workflow <source>/workflows/adr-standard.json`, `--budget-usd 0.49` (typical Decisions API runs estimate ~$0.03–$0.06 and spend ~$0.03–$0.06 upstream; `--budget-usd 1.00` is available if explicitly approved by the user for a larger PR set) and `--max-calls 2`. `--standard` is rejected with other workflows and with `eval`.
+- If a larger PR set exceeds `$0.49`, authorize the higher budget (up to `$1.00`) with the user before dispatch and replace `$0.49` in the unpaid-plan checks with the budget the user approved.
 - The judge sees the complete diff, PR description and any `--context-path` files. The explanation packet has a hard 120,000-byte cap per run. A large PR set is refused before spending ("split the PR set or choose smaller explicit context"). Do not split or trim it yourself: report which PR exceeds the cap and ask the user to choose.
-- Read `review/adr-ratings.json` for one status per ADR (`pass`, `fail`, `insufficient`, `not_applicable`) with scores 0 to 10. Any failing blocking ADR makes the outcome `fail` (exit 1). The PR description is an author claim, not proof of behavior.
+- Read `review/adr-ratings.json` for one status per ADR (`pass`, `fail`, `insufficient`, `not_applicable`) with scores 0 to 10 (and `null` for `not_applicable` / `insufficient`). Any failing blocking ADR makes the outcome `fail` (exit 1). The PR description is an author claim, not proof of behavior.
 
 ## 4. One live execution, with duplicate protection
 
@@ -159,7 +159,7 @@ Read `review/report.json`, `review/evidence.md`, `review/explain.md` and the fin
 
 | State | Report |
 |---|---|
-| `pass` | Accepted Jev result; summarize score, criterion findings and pinned evidence. Not browser execution or merge approval. |
+| `pass` | Accepted judge result; summarize score, criterion findings and pinned evidence. Not browser execution or merge approval. |
 | `fail` / exit 1 | Completed negative review; report actionable missing/violated criteria. Not a tooling success grade. |
 | `not_applicable` | Explicitly not applicable, **not a compliant positive**. |
 | `planned` | Unpaid plan only; no grade. |
@@ -168,6 +168,6 @@ Read `review/report.json`, `review/evidence.md`, `review/explain.md` and the fin
 
 In ADR-standard mode, report `adr-ratings.json` instead: summary counts, each applicable ADR's status, score and reason, and the ADRs judged not applicable (a not-applicable ADR means that rule was not reviewed for this PR). In the default workflow, cover ADR 0002's explicit flag-ON browser evidence, shared/ambient-page pristine/dirty/Save/navigation behavior, legacy flag-OFF coverage and evidence integrity. Explain each changed test's setup, mocked boundaries and actual assertions; static test-title presence alone does not prove this was done well or that a test ran.
 
-The evidence report links exact explanation claims to Jev findings and pinned source quotes/line ranges. Exact substring/hash checks establish artifact consistency, **not semantic entailment or executed E2E proof**. Separate observed source, model judgment and missing execution evidence.
+In Decisions API mode, the judge returns calibrated probabilities and expected 0–10 scores (no prose quotes) and the CLI fails closed on refusals, missing keys, or score/verdict contradictions; in optional chat-judge mode, the evidence report also verifies exact substring quotes against pinned source. Neither mode proves semantic entailment or executed E2E tests. Separate observed source, model judgment and missing execution evidence.
 
-Return selected PRs/heads, requested/returned models, accepted outcome/score, concise criterion findings with exact pinned citations, reported actual cost vs estimate, unpriced attempts, and private paths to `events.jsonl` and `evidence.md`. Preserve raw requests/responses/receipts privately. Never publish private PR source, ADR text, runtime reports or case identifiers to GitHub, Pages or a gist. Do not modify PRs, flags, review threads, source branches, deployments or merge gates.
+Return selected PRs/heads, requested/returned models, accepted outcome/score, concise criterion findings with pinned citations (or calibrated probabilities in Decisions mode), reported actual cost vs estimate (report both OpenRouter `cost_usd` and BYOK `upstream_cost_usd` from receipts when present so `$0.00` BYOK OpenRouter billing is not reported as free), unpriced attempts, and private paths to `events.jsonl` and `evidence.md`. Preserve raw requests/responses/receipts privately. Never publish private PR source, ADR text, runtime reports or case identifiers to GitHub, Pages or a gist. Do not modify PRs, flags, review threads, source branches, deployments or merge gates.
